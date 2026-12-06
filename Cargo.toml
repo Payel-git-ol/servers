@@ -12,7 +12,12 @@ toml = "0.8"
 sha2 = "0.10"
 
 [profile.release]
+# small, self-contained binary: no debug info, no test code (tests are #[cfg(test)]
+# and live in test targets that `cargo build --release` never builds)
+opt-level = "z"
 lto = true
+codegen-units = 1
+panic = "abort"
 strip = true
 
 [[bin]]

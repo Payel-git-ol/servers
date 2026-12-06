@@ -369,8 +369,8 @@ mod tests {
         dir
     }
 
-    fn our_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let root = tmpdir("src");
+    fn our_archive(tag: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
+        let root = tmpdir(&format!("src-{tag}"));
         let mut out = Vec::new();
         for (path, data) in files {
             let full = root.join(path.replace('/', &std::path::MAIN_SEPARATOR.to_string()));
@@ -391,7 +391,7 @@ mod tests {
             ("dir with space/файл.txt", "привет".as_bytes()),
             ("empty.bin", b""),
         ];
-        let archive = our_archive(&files);
+        let archive = our_archive("rt", &files);
         let dest = tmpdir("dest");
         let n = extract(&mut Cursor::new(archive), &dest).unwrap();
         assert_eq!(n, 3);
@@ -406,7 +406,7 @@ mod tests {
     #[test]
     fn long_path_uses_pax() {
         let long = format!("{}/file.txt", "d".repeat(240));
-        let archive = our_archive(&[(&long, b"deep")]);
+        let archive = our_archive("pax", &[(&long, b"deep")]);
         let dest = tmpdir("pax");
         extract(&mut Cursor::new(archive), &dest).unwrap();
         assert_eq!(fs::read(dest.join(&long)).unwrap(), b"deep");
@@ -428,7 +428,7 @@ mod tests {
             ("sub/ имя.txt", b"two"),
             (long_name.as_str(), b"three"),
         ];
-        let archive = our_archive(&files);
+        let archive = our_archive("gnu", &files);
         let dest = tmpdir("gnu-reads");
         let ok = Command::new("tar")
             .arg("-xf")

@@ -112,14 +112,15 @@ fn alias_command(alias: &str, rest: &[String]) -> Result<(), String> {
             list_workspaces(Some(alias));
             Ok(())
         }
-        Some("agents") => {
+                Some("agents") => {
             list_agents();
             Ok(())
         }
+        Some("sessions") => list_sessions(alias),
         Some(agent) => {
             let cfg = agents::load();
             if cfg.agents.contains_key(agent) {
-                open_agent(alias, agent, cfg, rest.get(1).map(|s| s.as_str()).unwrap_or(""))
+                open_agent(alias, agent, cfg, &rest[1..])
             } else if rest.len() == 1 {
                 ssh_run(alias, agent)
             } else {
@@ -451,18 +452,204 @@ fn sync_command(alias: &str, sub: Option<&String>, mode: sync::Mode) -> Result<(
     Ok(())
 }
 
-fn open_agent(
-    alias: &str,
-    agent: &str,
-    cfg: agents::Config,
-    sub: &str,
-) -> Result<(), String> {
+fn open_agent(alias: &str, agent: &str, cfg: agents::Config, rest: &[String]) -> Result<(), String> {
+    let mut mirror = false;
+    let mut detach = false;
+    let mut sub = String::new();
+    for arg in rest {
+        match arg.as_str() {
+            "--mirror" | "--copy" => mirror = true,
+            "--detach" | "-d" => detach = true,
+            other if other.starts_with("--") => return Err(format!("unknown option '{}'", other)),
+            other => {
+                if sub.is_empty() {
+                    sub = other.to_string();
+                }
+            }
+        }
+    }
+
     let agent_cfg = cfg
         .agents
         .get(agent)
         .cloned()
         .ok_or_else(|| format!("unknown agent '{}'", agent))?;
 
+    if mirror {
+        return open_agent_mirror(alias, agent, cfg, &agent_cfg, &sub);
+    }
+
+    run_on_server(alias, agent, &agent_cfg, &sub, detach)
+}
+
+fn short_hash(text: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in text.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+fn session_name(agent: &str, root: &str) -> String {
+    let clean: String = agent
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    format!("servers-{}-{:08x}", clean, short_hash(root))
+}
+
+/// Start the agent inside the server's own environment; only the launch is local.
+fn run_on_server(
+    alias: &str,
+    agent: &str,
+    cfg: &agents::AgentCfg,
+    sub: &str,
+    detach: bool,
+) -> Result<(), String> {
+    if !detach && !util::is_tty() {
+        return Err(
+            "this needs an interactive terminal (or add --detach to start it in the background)"
+                .to_string(),
+        );
+    }
+
+    let root = sync::remote_root(sub);
+    let program = cfg.program(agent);
+    let command = cfg.command_line(agent);
+    let session = session_name(agent, &root);
+
+    let probe = format!(
+        "if [ ! -d {root} ]; then echo NODIR; \
+         elif ! command -v {prog} >/dev/null 2>&1; then echo NOAGENT; \
+         elif command -v tmux >/dev/null 2>&1; then echo tmux; \
+         elif command -v screen >/dev/null 2>&1; then echo screen; \
+         else echo none; fi",
+        root = util::sh_quote(&root),
+        prog = util::sh_quote(&program),
+    );
+    let answer = sync::run_ssh(alias, &probe)?.trim().to_string();
+
+    match answer.as_str() {
+        "NODIR" => {
+            return Err(format!(
+                "{} does not exist on {} — create it first, or use another path",
+                root, alias
+            ))
+        }
+        "NOAGENT" => {
+            return Err(format!(
+                "'{}' is not installed on {}\n  install it on the server, then run this again\n  (or add --mirror to run a local agent on a synced copy instead)",
+                program, alias
+            ))
+        }
+        _ => {}
+    }
+
+    println!(
+        "{} {} on {} {}",
+        info("agent:"),
+        util::bold(agent),
+        util::bold(alias),
+        dim("(running on the server)")
+    );
+    println!("{} {}", info("dir:    "), root);
+    println!("{} {}", info("session:"), session);
+    println!(
+        "{}",
+        dim("if the connection drops, run the same command again — the session is still there")
+    );
+    println!();
+
+    let remote = match (answer.as_str(), detach) {
+        ("tmux", false) => format!(
+            "cd {root} && exec tmux new-session -A -s {session} {cmd}",
+            root = util::sh_quote(&root),
+            session = util::sh_quote(&session),
+            cmd = util::sh_quote(&command)
+        ),
+        ("tmux", true) => format!(
+            "cd {root} && tmux new-session -d -A -s {session} {cmd}",
+            root = util::sh_quote(&root),
+            session = util::sh_quote(&session),
+            cmd = util::sh_quote(&command)
+        ),
+        ("screen", false) => format!(
+            "cd {root} && exec screen -D -R {session} sh -c {cmd}",
+            root = util::sh_quote(&root),
+            session = util::sh_quote(&session),
+            cmd = util::sh_quote(&command)
+        ),
+        ("screen", true) => format!(
+            "cd {root} && screen -dmS {session} sh -c {cmd}",
+            root = util::sh_quote(&root),
+            session = util::sh_quote(&session),
+            cmd = util::sh_quote(&command)
+        ),
+        (_, true) => {
+            return Err(format!(
+                "--detach needs tmux or screen on {} — neither is installed there",
+                alias
+            ))
+        }
+        _ => {
+            println!(
+                "{}",
+                warn("! no tmux or screen there: the agent ends together with the connection")
+            );
+            println!();
+            format!("cd {} && exec {}", util::sh_quote(&root), command)
+        }
+    };
+
+    let mut ssh = Command::new("ssh");
+    if !detach {
+        ssh.arg("-t");
+    }
+    let status = ssh
+        .args([
+            "-o",
+            "ServerAliveInterval=20",
+            "-o",
+            "ServerAliveCountMax=3",
+            alias,
+            &remote,
+        ])
+        .status()
+        .map_err(|e| format!("ssh: {e}"))?;
+    if !status.success() {
+        return Err(format!("ssh session ended with {}", status));
+    }
+    if detach {
+        println!(
+            "{} started in the background — attach again with: servers {} {} {}",
+            ok("ok:"),
+            alias,
+            agent,
+            sub
+        );
+    }
+    Ok(())
+}
+
+fn list_sessions(alias: &str) -> Result<(), String> {
+    let probe = "if command -v tmux >/dev/null 2>&1; then \
+                   tmux ls 2>/dev/null || echo 'no sessions'; \
+                 elif command -v screen >/dev/null 2>&1; then \
+                   screen -ls 2>/dev/null; \
+                 else echo 'neither tmux nor screen is installed on the server'; fi";
+    let out = sync::run_ssh(alias, probe)?;
+    print!("{}", out);
+    Ok(())
+}
+
+fn open_agent_mirror(
+    alias: &str,
+    agent: &str,
+    cfg: agents::Config,
+    agent_cfg: &agents::AgentCfg,
+    sub: &str,
+) -> Result<(), String> {
     let ctx = sync::Ctx {
         alias: alias.to_string(),
         remote_root: sync::remote_root(sub),
@@ -548,7 +735,7 @@ fn open_agent(
     )));
     println!();
 
-    let mut child = agents::spawn(agent, &agent_cfg, &ctx.local_root)?;
+    let mut child = agents::spawn(agent, agent_cfg, &ctx.local_root)?;
     let status = child.wait().map_err(|e| format!("agent: {e}"))?;
 
     stop.store(true, Ordering::Relaxed);
@@ -649,7 +836,9 @@ fn help() {
     println!("  servers <alias> get <path> [in <dest>]");
     println!();
     println!("{}", info("agents"));
-    println!("  servers <alias> <agent> [path]       open an agent in <path> of the server");
+    println!("  servers <alias> <agent> [path]       run an agent in <path> on the server");
+    println!("  servers <alias> sessions             agents still running on the server");
+    println!("                                       (--mirror: run a local agent on a synced copy)");
     println!("  servers <alias> sync [path]          sync the workspace now");
     println!("  servers <alias> push [path]          force upload the local copy");
     println!("  servers <alias> pull [path]          force download the server copy");
@@ -663,11 +852,11 @@ fn help() {
     println!();
     println!(
         "{}",
-        dim("The agent runs locally, in a mirror of the server directory kept under ~/.servers/ws,")
+        dim("The agent runs on the server, in the server's own environment: nothing is copied locally.")
     );
     println!(
         "{}",
-        dim("and changes sync both ways while it runs — so a flaky link pauses syncing, not the agent.")
+        dim("It lives in tmux, so a dropped connection only detaches — run the same command to reattach.")
     );
     println!(
         "{}",

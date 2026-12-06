@@ -22,6 +22,34 @@ impl AgentCfg {
             env: BTreeMap::new(),
         }
     }
+
+    fn raw(&self, name: &str) -> String {
+        let cmd = self.cmd.trim();
+        if cmd.is_empty() {
+            name.to_string()
+        } else {
+            cmd.to_string()
+        }
+    }
+
+    /// Just the executable, as the remote shell should look it up.
+    pub fn program(&self, name: &str) -> String {
+        let cmd = self.raw(name);
+        cmd.split_whitespace()
+            .next()
+            .unwrap_or(cmd.as_str())
+            .to_string()
+    }
+
+    /// A command line that a POSIX shell on the server can run.
+    pub fn command_line(&self, name: &str) -> String {
+        let mut line = self.raw(name);
+        for arg in self.args.iter() {
+            line.push(' ');
+            line.push_str(&util::sh_quote(arg));
+        }
+        line
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

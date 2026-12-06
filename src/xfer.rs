@@ -25,7 +25,12 @@ pub fn send(alias: &str, file: &Path, dest: Option<&str>) -> Result<(), String> 
     if !status.success() {
         return Err("upload failed".to_string());
     }
-    println!("{} {}{}", util::ok("done:"), format!("{}:{}", alias, dest), name);
+    let remote = if dest.ends_with('/') {
+        format!("{}:{}{}", alias, dest, name)
+    } else {
+        format!("{}:{}/{}", alias, dest, name)
+    };
+    println!("{} {}", util::ok("done:"), remote);
     Ok(())
 }
 

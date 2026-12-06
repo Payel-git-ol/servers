@@ -56,23 +56,173 @@ Requirements at runtime: `ssh` and `scp` on `PATH` (Windows 10+ ships OpenSSH).
 
 ---
 
-## Why not just ssh?
+## servers vs plain ssh, side by side
 
-`ssh` is an excellent transport and `servers` never replaces it — it calls it.
-What it adds is the ~20% of daily work that plain ssh leaves to you:
+`servers` is not a replacement for ssh — it runs it. The gain is everything you
+type *around* the connection: addresses, users, ports, keys, password prompts and
+file paths.
+
+### 1. An address you can actually remember
+
+```console
+# plain ssh: the whole address, every single time
+$ ssh root@195.211.98.193
+$ ssh root@185.105.88.174 "docker ps"
+$ scp ./report.pdf root@195.211.98.193:/var/www/app/
+```
+
+```console
+# servers: set the host up once ...
+$ servers add
+server (user@host): root@195.211.98.193
+password (used once, to install your key): ****
+installing key on root@195.211.98.193 ...
+ok: added '193' to ~/.ssh/config — try: ssh 193
+
+# ... then type two or three characters instead of an IP
+$ servers 193
+root@195.211.98.193:~#
+
+$ servers 193 "docker ps"
+$ servers 193 send ./report.pdf in /var/www/app
+```
+
+The alias is the last octet of the address (`195.211.98.193` -> `193`); a
+hostname gives its first label (`lefine.pro` -> `lefine`). Anything else:
+`servers rename 193 prod-db`. Because a normal `Host` block is written to
+`~/.ssh/config`, `ssh 193` and `ssh prod-db` work exactly the same way — same
+file, same ssh, fewer keystrokes.
+
+Forgot the alias? `servers` with no arguments lists every host and lets you type
+`193` or any part of the IP to filter, arrows and enter to connect. Or:
+
+```console
+$ servers list
+configured servers:
+-------------------
+  lefine             root@185.105.88.174
+  193                root@195.211.98.193
+  lion               lion@164.5.250.41
+```
+
+### 2. Password: type it once, not every time
+
+```console
+# plain ssh, when no key is set up yet
+$ ssh root@195.211.98.193
+root@195.211.98.193's password: ********
+# ... and again tomorrow, and again after every dropped connection
+```
+
+```console
+# servers: `servers add` installs your public key once ...
+$ servers add
+server (user@host): root@195.211.98.193
+password (used once, to install your key): ********
+installing key on root@195.211.98.193 ...
+ok: added '193' to ~/.ssh/config — try: ssh 193
+
+# ... so today and every day after:
+$ servers 193
+root@195.211.98.193:~#            # no password prompt
+```
+
+Already have keys? Nothing to do — `servers` runs plain ssh, so every
+`IdentityFile`, `ssh-agent` key, `ProxyJump` and `Match` rule in your config is
+used as-is. The password typed during `servers add` is never stored: it is used
+for a single `ssh` call that appends your public key, nothing else.
+
+### 3. Moving files
+
+```console
+# plain ssh / scp: full address, full remote path, and every ssh flag
+$ scp ./report.pdf root@195.211.98.193:/var/www/app/
+$ scp root@195.211.98.193:/var/log/nginx/error.log .
+$ scp -P 2222 -i ~/.ssh/other_key ./db.sql deploy@10.0.0.7:/srv/
+```
+
+```console
+# servers
+$ servers 193 send ./report.pdf in /var/www/app
+uploading 'report.pdf' to 193:/var/www/app
+done: 193:/var/www/app/report.pdf
+
+$ servers 193 get /var/log/nginx/error.log
+downloading '/var/log/nginx/error.log' from 193 ...
+done: C:\Users\pasaz\Projects
+
+$ servers 193 get /var/log/nginx/error.log in D:\cases   # straight into a folder
+```
+
+Don't feel like typing the host either? Leave it out and pick from the menu:
+
+```console
+$ servers send ./screenshot.png
+upload to which server?
+type to filter · arrows to move · enter to select
+> 193                root@195.211.98.193
+  lion               lion@164.5.250.41
+```
+
+`in <dest>` is optional: uploads land in `~/`, downloads in the current folder.
+Port, key and proxy come from the host's own `Host` block, so nothing extra to
+pass.
+
+Moving a whole tree is the one thing the one-shot `send`/`get` does not do: use
+an agent workspace (`servers 193 opencode "var/www/app"` — everything under it
+syncs both ways), or plain `scp -r`, which of course still works.
+
+### 4. Housekeeping and health
+
+```console
+# plain ssh: edit the config by hand, loop over hosts yourself
+$ vim ~/.ssh/config
+$ for h in $(grep -i '^host ' ~/.ssh/config | awk '{print $2}'); do
+>   ssh -o ConnectTimeout=5 -o BatchMode=yes $h true && echo "$h up" || echo "$h down"
+> done
+```
+
+```console
+# servers
+$ servers rename 193 prod-db        # ok: '193' -> 'prod-db'
+$ servers remove savva              # ok: removed 'savva'
+$ servers edit                      # opens that same ~/.ssh/config
+$ servers test
+testing servers...
+  lefine             online
+  dorian             offline
+  193                online
+```
+
+### 5. The part ssh cannot do at all
+
+```console
+$ servers 193 opencode "workspaces/pay3flow"
+agent: opencode on 193
+remote: ~/workspaces/pay3flow
+local:  C:\Users\pasaz\.servers\ws\193\workspaces\pay3flow
+synced: up 0 down 118 removed 0 conflicts 0 (118 files)
+```
+
+The agent runs as a local process in your terminal, on a two-way synced mirror of
+`~/workspaces/pay3flow`. A dropped connection only pauses syncing: the agent
+keeps running, files are already on your disk, and the work goes up when the link
+returns. There is no ssh session to lose.
+
+### At a glance
 
 | Task | plain ssh | servers |
 | --- | --- | --- |
-| Connect to a host | `ssh lion` | `servers lion` |
-| Remember aliases/hosts | `cat ~/.ssh/config` | `servers list` |
-| Pick a host from a list | — | `servers` (filterable menu, type to search) |
-| Add a new server | edit config, ssh-copy-id, type password, fix permissions | `servers add` → `user@host`, one password prompt, key installed, config entry written |
-| Upload a file | `scp ./a.png lion:~/x/` | `servers lion send ./a.png in ~/x` |
-| Upload without typing the host | — | `servers send ./a.png` (menu) |
-| Download | `scp lion:~/a.png .` | `servers lion get ~/a.png` |
-| Rename / remove a host | hand-edit the file | `servers rename old new`, `servers remove old` |
-| Which hosts are up? | loop over `ssh -o ConnectTimeout=5 …` | `servers test` |
-| Run an AI agent on a server | ssh in, start it, lose the session when the link blips | `servers lion opencode` — agent runs locally, files stay in sync |
+| Connect | `ssh root@195.211.98.193` | `servers 193` |
+| First-time setup | edit config, `ssh-copy-id`, type the password | `servers add` (one password prompt, key installed) |
+| Pick a host you forgot | `grep -i '^host ' ~/.ssh/config` | `servers` (filter menu) / `servers list` |
+| Upload | `scp ./a.png root@195.211.98.193:/var/www/` | `servers 193 send ./a.png in /var/www` |
+| Download | `scp root@195.211.98.193:/var/log/x.log .` | `servers 193 get /var/log/x.log` |
+| One command | `ssh root@195.211.98.193 "docker ps"` | `servers 193 "docker ps"` |
+| Rename / remove host | hand-edit the file | `servers rename`, `servers remove` |
+| Are hosts up? | hand-written loop | `servers test` |
+| AI agent on server files | ssh in, lose it when the link blips | `servers 193 opencode "path"` |
+| Anything exotic | `ssh -o …` | `servers 193` opens the same real ssh |
 
 ### 100% ssh compatibility
 

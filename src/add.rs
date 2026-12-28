@@ -5,7 +5,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use zeroize::Zeroizing;
 
 enum Login<'a> {
     Password(&'a str),
@@ -136,9 +135,7 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
     if hosts.iter().any(|h| h.alias.eq_ignore_ascii_case(&alias)) {
         return Err(format!("alias '{alias}' already exists (rename it first)"));
     }
-    let input = Zeroizing::new(util::read_password(
-        "password or path to SSH config/private key (used once): ",
-    )?);
+    let input = util::read_password("password or path to SSH config/private key (used once): ")?;
     let login = Login::detect(&input)?;
     let (hostname, port) = login.endpoint(&address, hostname)?;
     if protected {
@@ -162,7 +159,13 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
             path.display()
         );
         println!("Keep this secret off the server. It will only be shown once.");
-        println!("Post-quantum key: {}", *key.secret);
+        // Don't send a secret to a redirected stdout during an interactive add.
+        use std::io::IsTerminal;
+        if !std::io::stdout().is_terminal() && std::io::stderr().is_terminal() {
+            eprintln!("Post-quantum key: {}", *key.secret);
+        } else {
+            println!("Post-quantum key: {}", *key.secret);
+        }
         return Ok(());
     }
     let pubkey = util::ensure_key()?;

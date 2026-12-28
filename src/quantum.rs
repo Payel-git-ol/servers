@@ -126,7 +126,7 @@ pub fn unlock(host: &Host, identity: &str) -> Result<Zeroizing<String>, String> 
         .and_then(|f| f.take(4096).read_to_end(&mut data))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let prompt = format!("{} — Post-quantum key: ", host.alias);
-    let secret = Zeroizing::new(util::read_password(&prompt)?);
+    let secret = util::read_password(&prompt)?;
     open(&secret, &host.endpoint(), &data)?
         .to_openssh(LineEnding::LF)
         .map_err(|e| format!("SSH private key: {e}"))

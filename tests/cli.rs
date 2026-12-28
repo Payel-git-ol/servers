@@ -214,3 +214,30 @@ fn invalid_flags_and_failed_installation_never_activate_an_alias() {
     assert!(!home.join(".ssh/config").exists());
     assert_eq!(fs::read_dir(home.join(".servers/keys")).unwrap().count(), 0);
 }
+
+#[test]
+fn protected_password_setup_never_reuses_the_plain_identity() {
+    let dir = fixture();
+    let home = dir.path();
+    let cred = " initial password \n";
+    run(home, &["add"], &format!("me@dev.example\n{cred}"), true);
+    let legacy = fs::read(home.join(".ssh/lefine")).unwrap();
+    let public = fs::read_to_string(home.join(".ssh/lefine.pub")).unwrap();
+    fs::write(home.join("calls"), "").unwrap();
+
+    let out = run(
+        home,
+        &["add", "--hashed=quantum"],
+        &format!("me@prod.example\n{cred}"),
+        true,
+    );
+    let secret = out.split_once("Post-quantum key: ").unwrap().1.trim();
+    let log = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(log.contains("sshpass -d 0 ssh") && log.contains("ssh-ed25519 "));
+    assert!(!log.contains(public.split_whitespace().nth(1).unwrap()));
+    assert!(!log.contains(secret) && !log.contains(cred.trim()));
+    assert_eq!(legacy, fs::read(home.join(".ssh/lefine")).unwrap());
+    run(home, &["prod"], secret, true);
+    let actual = fs::read_to_string(home.join("public")).unwrap();
+    assert!(!actual.is_empty() && log.contains(actual.trim()));
+}

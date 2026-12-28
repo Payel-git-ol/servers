@@ -4,9 +4,9 @@ A tiny Rust CLI for the hosts you already have in `~/.ssh/config` — and for
 **running an AI agent in the server's own environment** without a terminal
 session that dies when the network blinks.
 
-- one ~620 KB executable, no runtime
-- **100% compatible with plain ssh**: it reads `~/.ssh/config` and every
-  connection is a real `ssh <alias>`
+- one executable, no runtime
+- uses OpenSSH and your existing `~/.ssh/config` aliases
+- optional [encrypted SSH keys](#protect-a-key-with-ml-kem) with a separate secret for each host
 - the agent runs **on the server** — on the server's files, with the server's
   tools, nothing copied to your machine
 - it lives inside `tmux`/`screen` there, so a dropped tunnel only detaches the
@@ -38,7 +38,7 @@ executable takes over:
 notepad $PROFILE
 ```
 
-Build from source instead (Rust 1.75+):
+Build from source instead (Rust 1.89+):
 
 ```bash
 cargo build --release --bin servers
@@ -53,7 +53,7 @@ LTO, one codegen unit, `panic = "abort"`, symbols stripped. Tests are
 Runtime requirements:
 
 - `ssh` and `scp` on your machine (Windows 10+ ships OpenSSH)
-- `sshpass` only for `servers add`
+- `sshpass` only if you enter a password during setup
 - `tmux` or `screen` on the server for agent sessions (everything else works
   without them; the tool says so when a session cannot be made durable)
 
@@ -81,7 +81,7 @@ $ scp ./report.pdf root@195.211.98.193:/var/www/app/
 # servers: set the host up once ...
 $ servers add
 server (user@host): root@195.211.98.193
-password (used once, to install your key): ****
+password or path to SSH config/private key (used once): ****
 installing key on root@195.211.98.193 ...
 ok: added '193' to ~/.ssh/config — try: ssh 193
 
@@ -124,7 +124,7 @@ root@195.211.98.193's password: ********
 # servers: `servers add` installs your public key once ...
 $ servers add
 server (user@host): root@195.211.98.193
-password (used once, to install your key): ********
+password or path to SSH config/private key (used once): ********
 installing key on root@195.211.98.193 ...
 ok: added '193' to ~/.ssh/config — try: ssh 193
 
@@ -133,10 +133,70 @@ $ servers 193
 root@195.211.98.193:~#            # no password prompt
 ```
 
-Already have keys? Nothing to do — `servers` runs plain ssh, so every
+Already have ordinary aliases? `servers` runs plain ssh, so every
 `IdentityFile`, `ssh-agent` key, `ProxyJump` and `Match` rule in your config is
 used as-is. The password typed during `servers add` is never stored: it is used
 for a single `ssh` call that appends your public key, nothing else.
+
+#### Use a file instead of a password
+
+Both add modes accept an **existing file** at the same masked prompt. Enter a
+trusted OpenSSH configuration file (used with `ssh -F`) or a private key
+(used with `ssh -i`). Relative paths, `~/` and spaces work without shell quotes.
+For a config file, enter `user@alias` to select one of its hosts. OpenSSH
+resolves the hostname and port for the new entry. Other settings in that file
+apply to installation only. Keep any required proxy rules in your normal
+`~/.ssh/config`. Check the path carefully. **Anything that isn't an existing
+file is treated as the password**, including a mistyped path.
+
+#### Protect a key with ML-KEM
+
+Run setup from a trusted terminal without recording its output.
+
+```console
+$ servers add --hashed=quantum
+server (user@host): deploy@prod.example.org
+password or path to SSH config/private key (used once): ************
+installing key on deploy@prod.example.org ...
+ok: added 'prod' to ~/.ssh/config — try: servers prod
+ML-KEM-1024 + AES-256-GCM encrypted key: /home/me/.servers/keys/key-….pq
+Keep this secret off the server. It will only be shown once.
+Post-quantum key: <generated secret>
+
+$ servers prod
+prod — Post-quantum key: ************
+```
+
+Keep the generated secret separately, off the machine that holds the
+encrypted file. You need **both** to connect. If you lose either, use a
+separate recovery login to install a new key. Each protected add creates
+a new Ed25519 key and installs only its public half. It leaves existing
+keys and login methods in place. After testing the new login, revoke old
+or exposed credentials on the destination, including any key used for setup.
+Adding a protected key alone cannot undo a compromise.
+
+The `ml-kem` crate encapsulates a fresh AES key with ML-KEM-1024. The
+generated 256-bit secret reconstructs the decapsulation key. AES-256-GCM
+authenticates the SSH private seed and the `user@hostname` it belongs to.
+You can rename the alias. Changing the user or hostname requires new setup.
+`servers remove` removes the alias only. The encrypted file stays in
+`~/.servers/keys`.
+
+Use `servers <alias>` for protected entries. Plain `ssh` cannot unlock the
+encrypted file. Shells, commands, transfers, agents and sync prompt once per
+invocation. `servers test` prompts for each protected host. An incorrect
+secret or damaged file stops that connection before OpenSSH starts.
+
+This protects **key storage**. OpenSSH still negotiates the transport and
+authenticates with Ed25519. A machine compromised while you type the secret
+or use the key could capture either. On Linux the unlocked identity is in
+an anonymous memory file accessed via `/proc`. Other systems (or a Linux
+build with `--features portable`) use an encrypted temporary OpenSSH key in
+`~/.ssh`. The SSH child receives a separate random password for this copy in
+its environment and uses `SSH_ASKPASS` to read it. This requires OpenSSH
+with `SSH_ASKPASS_REQUIRE=force` support. The temporary file is removed when
+the command returns. Protected operations disable agent use, forwarding
+and connection sharing.
 
 ### 3. Moving files
 
@@ -292,10 +352,10 @@ Mirror rules (only in `--mirror` mode):
 
 ---
 
-## 100% ssh compatibility
+## SSH compatibility
 
-`servers` does not implement ssh. It parses `~/.ssh/config` **only to show you a
-list**, and then runs the real `ssh` / `scp` binaries with your alias. Therefore:
+`servers` reads `~/.ssh/config` to list aliases and identify protected keys.
+Ordinary aliases use your existing OpenSSH setup.
 
 - every option in your config is honoured — `HostName`, `User`, `Port`,
   `IdentityFile`, `ProxyJump`, `ProxyCommand`, `Include`, `Match`, `LocalForward`,
@@ -357,6 +417,7 @@ Local state, all under `~/.servers`:
 ```
 ~/.servers/
 ├── config.toml            agents (+ mirror settings)
+├── keys/key-*.pq          encrypted identities for protected hosts
 ├── ws/<host>/<path>/      mirrors, only if you used --mirror
 ├── state/<host>__<path>__<hash>.json   mirror snapshots
 └── logs/<host>.log        what a mirror pass did, and why it failed
@@ -369,7 +430,8 @@ Local state, all under `~/.servers`:
 ```text
 servers                                  pick a server and connect
 servers list                             list configured servers
-servers add                              add a server (installs your key)
+servers add                              install a key using a password or SSH file
+servers add --hashed=quantum             install a new key protected with ML-KEM and AES
 servers remove <alias>                   drop it from ~/.ssh/config
 servers rename <old> <new>               rename an alias
 servers edit                             open ~/.ssh/config in your editor
@@ -405,7 +467,7 @@ otherwise as a command to run over ssh — so `servers lion ls` still means
   you do not want a local duplicate
 - without `tmux`/`screen` on the server an agent session still runs, but it ends
   with the connection; the tool warns before that happens
-- `servers add` needs `sshpass` for the one-time key install
+- `servers add` needs `sshpass` only for a password-based install
 - mirror mode is files only: directory permissions are created as needed, uploads
   reuse the server file's mode when it already exists, otherwise `0644`; hardlinks,
   device files and special files are ignored

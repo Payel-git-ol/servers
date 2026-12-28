@@ -398,7 +398,11 @@ pub fn parse_find_output(raw: &[u8], exclude: &[String]) -> Manifest {
         if let Some(stripped) = rel.strip_prefix("./") {
             rel = stripped.to_string();
         }
-        if is_excluded(&rel, exclude, false) {
+        // Unlike walk(), find emits a flat list without directory entries.
+        // Apply the same exclusions to each parent before mirroring the file.
+        if is_excluded(&rel, exclude, false)
+            || rel.match_indices('/').any(|(i, _)| is_excluded(&rel[..i], exclude, true))
+        {
             continue;
         }
         out.insert(

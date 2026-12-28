@@ -64,7 +64,14 @@ pub fn parse(text: &str) -> Vec<Host> {
                 "hostname" => h.hostname = value,
                 "user" => h.user = value,
                 "port" => h.port = value.parse().ok(),
-                "identityfile" => h.identity = Some(value),
+                "identityfile" => {
+                    // OpenSSH permits multiple identities. A later ordinary
+                    // identity must not silently turn off the unlock prompt.
+                    let value = value.trim_matches('"');
+                    if h.identity.is_none() || crate::quantum::protected(value) {
+                        h.identity = Some(value.to_string());
+                    }
+                }
                 _ => {}
             }
         }
@@ -156,7 +163,9 @@ pub fn rename_host(path: &Path, old: &str, new: &str) -> Result<(), String> {
     if !valid_alias(new) {
         return Err("invalid alias".into());
     }
-    if !old.eq_ignore_ascii_case(new) && load(path).iter().any(|h| h.alias.eq_ignore_ascii_case(new)) {
+    if !old.eq_ignore_ascii_case(new)
+        && load(path).iter().any(|h| h.alias.eq_ignore_ascii_case(new))
+    {
         return Err(format!("alias '{new}' already exists"));
     }
     let mut changed = false;

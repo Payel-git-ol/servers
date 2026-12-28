@@ -1,8 +1,8 @@
-use crate::util;
+use crate::{session::Session, util};
 use std::path::Path;
-use std::process::Command;
 
-pub fn send(alias: &str, file: &Path, dest: Option<&str>) -> Result<(), String> {
+pub fn send(session: &Session, file: &Path, dest: Option<&str>) -> Result<(), String> {
+    let alias = &session.alias;
     if !file.is_file() {
         return Err(format!("file not found: {}", file.display()));
     }
@@ -16,7 +16,7 @@ pub fn send(alias: &str, file: &Path, dest: Option<&str>) -> Result<(), String> 
         "{}",
         util::info(&format!("uploading '{}' to {}:{}", name, alias, dest))
     );
-    let status = Command::new("scp")
+    let status = session.command("scp")
         .arg("-q")
         .arg(file)
         .arg(format!("{}:{}", alias, dest))
@@ -34,7 +34,8 @@ pub fn send(alias: &str, file: &Path, dest: Option<&str>) -> Result<(), String> 
     Ok(())
 }
 
-pub fn get(alias: &str, remote: &str, dest: Option<&str>) -> Result<(), String> {
+pub fn get(session: &Session, remote: &str, dest: Option<&str>) -> Result<(), String> {
+    let alias = &session.alias;
     let dest = match dest {
         Some(d) => util::expand_path(d),
         None => std::env::current_dir().map_err(|e| format!("cwd: {e}"))?,
@@ -47,7 +48,7 @@ pub fn get(alias: &str, remote: &str, dest: Option<&str>) -> Result<(), String> 
         "{}",
         util::info(&format!("downloading '{}' from {} ...", remote, alias))
     );
-    let status = Command::new("scp")
+    let status = session.command("scp")
         .arg("-q")
         .arg(format!("{}:{}", alias, remote))
         .arg(&dest)

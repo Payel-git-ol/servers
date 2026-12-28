@@ -1,6 +1,8 @@
 mod add;
 mod agents;
 mod menu;
+mod quantum;
+mod session;
 mod sshconfig;
 mod sync;
 mod tarx;
@@ -15,6 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use session::Session;
 use util::{dim, err, info, ok, warn};
 
 fn main() {
@@ -28,7 +31,6 @@ fn main() {
 fn run(args: &[String]) -> Result<(), String> {
     let config = util::ssh_config_path();
     let hosts = sshconfig::load(&config);
-    let aliases: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
 
     let Some(first) = args.first() else {
         return menu_connect(&hosts);
@@ -84,46 +86,55 @@ fn run(args: &[String]) -> Result<(), String> {
             let dest = parse_dest(rest, 1);
             pick_and_transfer(&hosts, path, dest.as_deref(), false)
         }
-        other if aliases.contains(&other) => alias_command(other, rest),
-        other if args.len() == 1 => menu_run(&hosts, other),
-        other => Err(format!(
-            "unknown server or command: '{}' (try `servers help`)",
-            other
-        )),
+        other => match hosts.iter().find(|h| h.alias == other) {
+            Some(host) => alias_command(host, rest),
+            None if args.len() == 1 => menu_run(&hosts, other),
+            None => Err(format!(
+                "unknown server or command: '{}' (try `servers help`)",
+                other
+            )),
+        },
     }
 }
 
-fn alias_command(alias: &str, rest: &[String]) -> Result<(), String> {
-    match rest.first().map(|s| s.as_str()) {
-        None => ssh_connect(alias),
+fn alias_command(host: &sshconfig::Host, rest: &[String]) -> Result<(), String> {
+    let alias = &host.alias;
+    let action = rest.first().map(String::as_str);
+    match action {
+        Some("ws" | "workspaces") => {
+            list_workspaces(Some(alias));
+            return Ok(());
+        }
+        Some("agents") => {
+            list_agents();
+            return Ok(());
+        }
+        _ => {}
+    }
+
+    let session = Session::open(host)?;
+    match action {
+        None => ssh_connect(&session),
         Some("send") | Some("upload") => {
             let path = rest.get(1).ok_or("usage: servers <alias> send <path> [in <dest>]")?;
             let dest = parse_dest(rest, 2);
-            xfer::send(alias, &util::expand_path(path), dest.as_deref())
+            xfer::send(&session, &util::expand_path(path), dest.as_deref())
         }
         Some("get") | Some("download") => {
             let path = rest.get(1).ok_or("usage: servers <alias> get <path> [in <dest>]")?;
             let dest = parse_dest(rest, 2);
-            xfer::get(alias, path, dest.as_deref())
+            xfer::get(&session, path, dest.as_deref())
         }
-        Some("sync") => sync_command(alias, rest.get(1), sync::Mode::Sync),
-        Some("push") => sync_command(alias, rest.get(1), sync::Mode::Push),
-        Some("pull") => sync_command(alias, rest.get(1), sync::Mode::Pull),
-        Some("ws") | Some("workspaces") => {
-            list_workspaces(Some(alias));
-            Ok(())
-        }
-                Some("agents") => {
-            list_agents();
-            Ok(())
-        }
-        Some("sessions") => list_sessions(alias),
+        Some("sync") => sync_command(&session, rest.get(1), sync::Mode::Sync),
+        Some("push") => sync_command(&session, rest.get(1), sync::Mode::Push),
+        Some("pull") => sync_command(&session, rest.get(1), sync::Mode::Pull),
+        Some("sessions") => list_sessions(&session),
         Some(agent) => {
             let cfg = agents::load();
             if cfg.agents.contains_key(agent) {
-                open_agent(alias, agent, cfg, &rest[1..])
+                open_agent(&session, agent, cfg, &rest[1..])
             } else if rest.len() == 1 {
-                ssh_run(alias, agent)
+                ssh_run(&session, agent)
             } else {
                 Err(format!(
                     "unknown agent '{}' for {} (run `servers agents`)",
@@ -142,9 +153,10 @@ fn parse_dest(rest: &[String], from: usize) -> Option<String> {
     }
 }
 
-fn ssh_connect(alias: &str) -> Result<(), String> {
+fn ssh_connect(session: &Session) -> Result<(), String> {
+    let alias = session.alias.as_str();
     println!("{}", info(&format!("connecting to {} ...", alias)));
-    let status = Command::new("ssh")
+    let status = session.command("ssh")
         .arg(alias)
         .status()
         .map_err(|e| format!("ssh: {e}"))?;
@@ -154,9 +166,10 @@ fn ssh_connect(alias: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn ssh_run(alias: &str, command: &str) -> Result<(), String> {
+fn ssh_run(session: &Session, command: &str) -> Result<(), String> {
+    let alias = session.alias.as_str();
     println!("{}", info(&format!("{}: {}", alias, command)));
-    let status = Command::new("ssh")
+    let status = session.command("ssh")
         .arg("-t")
         .arg(alias)
         .arg(command)
@@ -174,7 +187,7 @@ fn menu_connect(hosts: &[sshconfig::Host]) -> Result<(), String> {
     }
     let items = host_items(hosts);
     match menu::pick(&items, "servers — select a server") {
-        Some(i) => ssh_connect(&hosts[i].alias),
+        Some(i) => ssh_connect(&Session::open(&hosts[i])?),
         None => Ok(()),
     }
 }
@@ -185,7 +198,7 @@ fn menu_run(hosts: &[sshconfig::Host], command: &str) -> Result<(), String> {
     }
     let items = host_items(hosts);
     match menu::pick(&items, &format!("run '{}' on which server?", command)) {
-        Some(i) => ssh_run(&hosts[i].alias, command),
+        Some(i) => ssh_run(&Session::open(&hosts[i])?, command),
         None => Ok(()),
     }
 }
@@ -220,10 +233,11 @@ fn pick_and_transfer(
     };
     match menu::pick(&items, title) {
         Some(i) => {
+            let session = Session::open(&hosts[i])?;
             if upload {
-                xfer::send(&hosts[i].alias, &util::expand_path(path), dest)
+                xfer::send(&session, &util::expand_path(path), dest)
             } else {
-                xfer::get(&hosts[i].alias, path, dest)
+                xfer::get(&session, path, dest)
             }
         }
         None => Ok(()),
@@ -249,9 +263,17 @@ fn test_servers(hosts: &[sshconfig::Host]) {
     }
     let mut handles = Vec::new();
     for host in hosts {
+        // Read protected credentials on the main thread, never in competing workers.
+        let session = match Session::open(host) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("  {:<18} {} ({})", host.alias, err("locked"), e);
+                continue;
+            }
+        };
         let alias = host.alias.clone();
         handles.push(std::thread::spawn(move || {
-            let result = Command::new("ssh")
+            let result = session.command("ssh")
                 .args([
                     "-o",
                     "ConnectTimeout=5",
@@ -381,11 +403,12 @@ fn ago(then: u64) -> String {
     }
 }
 
-fn sync_command(alias: &str, sub: Option<&String>, mode: sync::Mode) -> Result<(), String> {
+fn sync_command(session: &Session, sub: Option<&String>, mode: sync::Mode) -> Result<(), String> {
+    let alias = session.alias.as_str();
     let cfg = agents::load();
     let sub = sub.map(|s| s.as_str()).unwrap_or("");
     let ctx = sync::Ctx {
-        alias: alias.to_string(),
+        session: session.clone(),
         remote_root: sync::remote_root(sub),
         local_root: sync::workspace_dir(alias, sub),
         exclude: cfg.sync.exclude.clone(),
@@ -401,7 +424,7 @@ fn sync_command(alias: &str, sub: Option<&String>, mode: sync::Mode) -> Result<(
     Ok(())
 }
 
-fn open_agent(alias: &str, agent: &str, cfg: agents::Config, rest: &[String]) -> Result<(), String> {
+fn open_agent(session: &Session, agent: &str, cfg: agents::Config, rest: &[String]) -> Result<(), String> {
     let mut mirror = false;
     let mut detach = false;
     let mut sub = String::new();
@@ -425,10 +448,10 @@ fn open_agent(alias: &str, agent: &str, cfg: agents::Config, rest: &[String]) ->
         .ok_or_else(|| format!("unknown agent '{}'", agent))?;
 
     if mirror {
-        return open_agent_mirror(alias, agent, cfg, &agent_cfg, &sub);
+        return open_agent_mirror(session, agent, cfg, &agent_cfg, &sub);
     }
 
-    run_on_server(alias, agent, &agent_cfg, &sub, detach)
+    run_on_server(session, agent, &agent_cfg, &sub, detach)
 }
 
 fn short_hash(text: &str) -> u32 {
@@ -450,12 +473,13 @@ fn session_name(agent: &str, root: &str) -> String {
 
 /// Start the agent inside the server's own environment; only the launch is local.
 fn run_on_server(
-    alias: &str,
+    session: &Session,
     agent: &str,
     cfg: &agents::AgentCfg,
     sub: &str,
     detach: bool,
 ) -> Result<(), String> {
+    let alias = session.alias.as_str();
     if !detach && !util::is_tty() {
         return Err(
             "this needs an interactive terminal (or add --detach to start it in the background)"
@@ -466,7 +490,7 @@ fn run_on_server(
     let root = sync::remote_root(sub);
     let program = cfg.program(agent);
     let command = cfg.command_line(agent);
-    let session = session_name(agent, &root);
+    let name = session_name(agent, &root);
 
     let probe = format!(
         "if [ ! -d {root} ]; then echo NODIR; \
@@ -477,7 +501,7 @@ fn run_on_server(
         root = util::sh_quote(&root),
         prog = util::sh_quote(&program),
     );
-    let answer = sync::run_ssh(alias, &probe)?.trim().to_string();
+    let answer = sync::run_ssh(session, &probe)?.trim().to_string();
 
     match answer.as_str() {
         "NODIR" => {
@@ -503,7 +527,7 @@ fn run_on_server(
         dim("(running on the server)")
     );
     println!("{} {}", info("dir:    "), root);
-    println!("{} {}", info("session:"), session);
+    println!("{} {}", info("session:"), name);
     println!(
         "{}",
         dim("if the connection drops, run the same command again — the session is still there")
@@ -514,25 +538,25 @@ fn run_on_server(
         ("tmux", false) => format!(
             "cd {root} && exec tmux new-session -A -s {session} {cmd}",
             root = util::sh_quote(&root),
-            session = util::sh_quote(&session),
+            session = util::sh_quote(&name),
             cmd = util::sh_quote(&command)
         ),
         ("tmux", true) => format!(
             "cd {root} && tmux new-session -d -A -s {session} {cmd}",
             root = util::sh_quote(&root),
-            session = util::sh_quote(&session),
+            session = util::sh_quote(&name),
             cmd = util::sh_quote(&command)
         ),
         ("screen", false) => format!(
             "cd {root} && exec screen -D -R {session} sh -c {cmd}",
             root = util::sh_quote(&root),
-            session = util::sh_quote(&session),
+            session = util::sh_quote(&name),
             cmd = util::sh_quote(&command)
         ),
         ("screen", true) => format!(
             "cd {root} && screen -dmS {session} sh -c {cmd}",
             root = util::sh_quote(&root),
-            session = util::sh_quote(&session),
+            session = util::sh_quote(&name),
             cmd = util::sh_quote(&command)
         ),
         (_, true) => {
@@ -551,7 +575,7 @@ fn run_on_server(
         }
     };
 
-    let mut ssh = Command::new("ssh");
+    let mut ssh = session.command("ssh");
     if !detach {
         ssh.arg("-t");
     }
@@ -581,26 +605,27 @@ fn run_on_server(
     Ok(())
 }
 
-fn list_sessions(alias: &str) -> Result<(), String> {
+fn list_sessions(session: &Session) -> Result<(), String> {
     let probe = "if command -v tmux >/dev/null 2>&1; then \
                    tmux ls 2>/dev/null || echo 'no sessions'; \
                  elif command -v screen >/dev/null 2>&1; then \
                    screen -ls 2>/dev/null; \
                  else echo 'neither tmux nor screen is installed on the server'; fi";
-    let out = sync::run_ssh(alias, probe)?;
+    let out = sync::run_ssh(session, probe)?;
     print!("{}", out);
     Ok(())
 }
 
 fn open_agent_mirror(
-    alias: &str,
+    session: &Session,
     agent: &str,
     cfg: agents::Config,
     agent_cfg: &agents::AgentCfg,
     sub: &str,
 ) -> Result<(), String> {
+    let alias = session.alias.as_str();
     let ctx = sync::Ctx {
-        alias: alias.to_string(),
+        session: session.clone(),
         remote_root: sync::remote_root(sub),
         local_root: sync::workspace_dir(alias, sub),
         exclude: cfg.sync.exclude.clone(),
@@ -772,7 +797,8 @@ fn help() {
     println!("{}", info("ssh"));
     println!("  servers                              pick a server and connect");
     println!("  servers list                         list configured servers");
-    println!("  servers add                          add a server (installs your key)");
+    println!("  servers add                          install a key with a password or SSH config/key path");
+    println!("  servers add --hashed=quantum         protect a new SSH key with ML-KEM and AES-256-GCM");
     println!("  servers remove <alias>               drop it from ~/.ssh/config");
     println!("  servers rename <old> <new>           rename an alias");
     println!("  servers edit                         open ~/.ssh/config in your editor");

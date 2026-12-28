@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
+use crate::session::Session;
 use crate::tarx;
 use crate::util;
 
@@ -55,9 +56,9 @@ pub struct State {
     pub updated: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Ctx {
-    pub alias: String,
+    pub session: Session,
     pub remote_root: String,
     pub local_root: PathBuf,
     pub exclude: Vec<String>,
@@ -196,7 +197,7 @@ pub fn log_path(alias: &str) -> PathBuf {
 }
 
 fn load_state(ctx: &Ctx) -> State {
-    let p = state_file(&ctx.alias, &ctx.remote_root);
+    let p = state_file(&ctx.session.alias, &ctx.remote_root);
     fs::read_to_string(&p)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
@@ -204,7 +205,7 @@ fn load_state(ctx: &Ctx) -> State {
 }
 
 fn save_state(ctx: &Ctx, state: &State) -> Result<(), String> {
-    let p = state_file(&ctx.alias, &ctx.remote_root);
+    let p = state_file(&ctx.session.alias, &ctx.remote_root);
     if let Some(dir) = p.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -214,13 +215,14 @@ fn save_state(ctx: &Ctx, state: &State) -> Result<(), String> {
     fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))
 }
 
-pub fn run_ssh(alias: &str, command: &str) -> Result<String, String> {
-    let out = run_ssh_bytes(alias, command)?;
+pub fn run_ssh(session: &Session, command: &str) -> Result<String, String> {
+    let out = run_ssh_bytes(session, command)?;
     Ok(String::from_utf8_lossy(&out).to_string())
 }
 
-pub fn run_ssh_bytes(alias: &str, command: &str) -> Result<Vec<u8>, String> {
-    let out = Command::new("ssh")
+fn run_ssh_bytes(session: &Session, command: &str) -> Result<Vec<u8>, String> {
+    let alias = session.alias.as_str();
+    let out = session.command("ssh")
         .args([
             "-o",
             "BatchMode=yes",
@@ -247,7 +249,7 @@ pub fn run_ssh_bytes(alias: &str, command: &str) -> Result<Vec<u8>, String> {
 
 fn ensure_remote(ctx: &Ctx) -> Result<(), String> {
     run_ssh(
-        &ctx.alias,
+        &ctx.session,
         &format!("mkdir -p {}", util::sh_quote(&ctx.remote_root)),
     )
     .map(|_| ())
@@ -362,7 +364,7 @@ pub fn remote_manifest(ctx: &Ctx) -> Result<Manifest, String> {
         "cd {} && find . -type f -printf '%s\\0%T@\\0%m\\0%p\\0'",
         util::sh_quote(&ctx.remote_root)
     );
-    let raw = run_ssh_bytes(&ctx.alias, &cmd)?;
+    let raw = run_ssh_bytes(&ctx.session, &cmd)?;
     Ok(parse_find_output(&raw, &ctx.exclude))
 }
 
@@ -485,7 +487,12 @@ fn sha256_file(path: &Path) -> std::io::Result<String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    Ok(hex)
 }
 
 /// Both sides changed: treat equal content as already synced.
@@ -515,7 +522,7 @@ fn same_content(
             cmd.push(' ');
             cmd.push_str(&util::sh_quote(p));
         }
-        let out = run_ssh(&ctx.alias, &cmd)?;
+        let out = run_ssh(&ctx.session, &cmd)?;
         for line in out.lines() {
             if let Some((hash, path)) = line.split_once("  ") {
                 remote_hashes.insert(path.trim().to_string(), hash.trim().to_string());
@@ -541,7 +548,7 @@ fn download_chunk(ctx: &Ctx, paths: &[String]) -> Result<(), String> {
         "cd {} && tar --format=posix -cf - --null -T -",
         util::sh_quote(&ctx.remote_root)
     );
-    let mut child = Command::new("ssh")
+    let mut child = ctx.session.command("ssh")
         .args([
             "-o",
             "BatchMode=yes",
@@ -549,7 +556,7 @@ fn download_chunk(ctx: &Ctx, paths: &[String]) -> Result<(), String> {
             "ConnectTimeout=15",
             "-o",
             "ServerAliveInterval=15",
-            &ctx.alias,
+            &ctx.session.alias,
             &cmd,
         ])
         .stdin(Stdio::piped())
@@ -589,7 +596,7 @@ fn download_chunk(ctx: &Ctx, paths: &[String]) -> Result<(), String> {
 fn upload_chunk(ctx: &Ctx, paths: &[String], modes: &HashMap<&str, u32>) -> Result<(), String> {
     let root = util::sh_quote(&ctx.remote_root);
     let cmd = format!("mkdir -p {} && tar -xf - -C {}", root, root);
-    let mut child = Command::new("ssh")
+    let mut child = ctx.session.command("ssh")
         .args([
             "-o",
             "BatchMode=yes",
@@ -597,7 +604,7 @@ fn upload_chunk(ctx: &Ctx, paths: &[String], modes: &HashMap<&str, u32>) -> Resu
             "ConnectTimeout=15",
             "-o",
             "ServerAliveInterval=15",
-            &ctx.alias,
+            &ctx.session.alias,
             &cmd,
         ])
         .stdin(Stdio::piped())
@@ -671,7 +678,7 @@ fn remote_delete(ctx: &Ctx, paths: &[String]) -> Result<(), String> {
             cmd.push(' ');
             cmd.push_str(&util::sh_quote(p));
         }
-        run_ssh(&ctx.alias, &cmd)?;
+        run_ssh(&ctx.session, &cmd)?;
     }
     Ok(())
 }
@@ -687,7 +694,7 @@ fn remote_backup(ctx: &Ctx, paths: &[String], suffix: &str) -> Result<(), String
                 util::sh_quote(&copy)
             ));
         }
-        run_ssh(&ctx.alias, &cmd)?;
+        run_ssh(&ctx.session, &cmd)?;
     }
     Ok(())
 }

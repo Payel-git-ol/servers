@@ -1,10 +1,11 @@
 //! Use the initial credential just to install a public key.
-use crate::{sshconfig, util};
+use crate::{quantum, sshconfig, util};
 use sshconfig::Host;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use zeroize::Zeroizing;
 
 enum Login<'a> {
     Password(&'a str),
@@ -115,9 +116,11 @@ impl<'a> Login<'a> {
 }
 
 pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), String> {
-    if !args.is_empty() {
-        return Err("usage: servers add".into());
-    }
+    let protected = match args {
+        [] => false,
+        [arg] if arg == "--hashed=quantum" => true,
+        _ => return Err("usage: servers add [--hashed=quantum]".into()),
+    };
     let address = util::ask("server (user@host): ")?;
     let (user, hostname) = address.split_once('@').ok_or("expected user@host")?;
     if user.is_empty() || address.starts_with('-') || address.contains(char::is_whitespace) {
@@ -133,9 +136,35 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
     if hosts.iter().any(|h| h.alias.eq_ignore_ascii_case(&alias)) {
         return Err(format!("alias '{alias}' already exists (rename it first)"));
     }
-    let input = util::read_password("password or path to SSH config/private key (used once): ")?;
+    let input = Zeroizing::new(util::read_password(
+        "password or path to SSH config/private key (used once): ",
+    )?);
     let login = Login::detect(&input)?;
     let (hostname, port) = login.endpoint(&address, hostname)?;
+    if protected {
+        let dir = config.parent().ok_or("missing SSH directory")?;
+        fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let key = quantum::generate(&format!("{user}@{hostname}"))?;
+        login.install(&address, &key.public)?;
+        sshconfig::add_host(config, &alias, &hostname, user, Some(&key.identity), port)?;
+        let path = key
+            .file
+            .keep()
+            .map_err(|e| format!("cannot keep encrypted identity: {e}"))?;
+        println!(
+            "{} added '{}' to ~/.ssh/config — try: servers {}",
+            util::ok("ok:"),
+            alias,
+            alias
+        );
+        println!(
+            "ML-KEM-1024 + AES-256-GCM encrypted key: {}",
+            path.display()
+        );
+        println!("Keep this secret off the server. It will only be shown once.");
+        println!("Post-quantum key: {}", *key.secret);
+        return Ok(());
+    }
     let pubkey = util::ensure_key()?;
     let key_body = fs::read_to_string(&pubkey).map_err(|e| format!("{}: {e}", pubkey.display()))?;
     login.install(&address, &key_body)?;
@@ -163,14 +192,12 @@ mod tests {
 
     #[test]
     fn detects_config_and_identity_files_by_content() {
-        let dir = std::env::temp_dir().join(format!("servers-credentials-{}", std::process::id()));
-        fs::create_dir(&dir).unwrap();
-        let path = dir.join("with spaces");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("with spaces");
         let input = path.to_str().unwrap();
         fs::write(&path, "Host test\n  Port 2222\n").unwrap();
         assert!(matches!(Login::detect(input).unwrap(), Login::Config(p) if p == path));
         fs::write(&path, "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
         assert!(matches!(Login::detect(input).unwrap(), Login::Identity(p) if p == path));
-        fs::remove_dir_all(dir).unwrap();
     }
 }

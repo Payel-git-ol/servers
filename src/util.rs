@@ -1,6 +1,7 @@
 use crossterm::tty::IsTty;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use zeroize::Zeroizing;
 
 pub fn home() -> PathBuf {
     std::env::var_os("USERPROFILE")
@@ -130,23 +131,24 @@ pub fn ask(prompt: &str) -> Result<String, String> {
 }
 
 /// Read a password without echo. Falls back to a normal line when stdin is not a terminal.
-pub fn read_password(prompt: &str) -> Result<String, String> {
+pub fn read_password(prompt: &str) -> Result<Zeroizing<String>, String> {
     use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
     use crossterm::terminal;
 
     print!("{}", prompt);
     let _ = io::stdout().flush();
 
+    let mut pass = Zeroizing::new(String::with_capacity(64));
     if !io::stdin().is_tty() {
-        let mut s = String::new();
         io::stdin()
-            .read_line(&mut s)
+            .read_line(&mut pass)
             .map_err(|e| format!("stdin: {e}"))?;
-        return Ok(s.trim_end_matches(['\r', '\n']).to_string());
+        let len = pass.trim_end_matches(['\r', '\n']).len();
+        pass.truncate(len);
+        return Ok(pass);
     }
 
     terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
-    let mut pass = String::new();
     let res = loop {
         match event::read() {
             Ok(Event::Key(k)) if k.kind == KeyEventKind::Press => {

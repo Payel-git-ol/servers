@@ -318,6 +318,11 @@ pub fn extract<R: Read>(input: &mut R, dest: &Path) -> io::Result<u64> {
             full = p;
         }
         size = pending_size.take().unwrap_or(size);
+        // GNU tar includes the root directory itself when archiving ".".
+        // It already exists. Keep safe_join strict for all other entries.
+        if typeflag == b'5' && size == 0 && matches!(full.as_str(), "." | "./") {
+            continue;
+        }
         let target = safe_join(dest, &full)?;
 
         match typeflag {

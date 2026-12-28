@@ -21,6 +21,14 @@ fn usable_alias(alias: &str) -> bool {
     !alias.is_empty() && !alias.contains('*') && !alias.contains('?') && !alias.starts_with('!')
 }
 
+pub fn valid_alias(alias: &str) -> bool {
+    usable_alias(alias)
+        && !alias.starts_with('-')
+        && !alias.contains(char::is_whitespace)
+        && !alias.contains(char::is_control)
+        && !alias.contains(['#', '"', '\'', '\\', '/', '='])
+}
+
 pub fn parse(text: &str) -> Vec<Host> {
     let mut hosts: Vec<Host> = Vec::new();
     let mut current: Option<Host> = None;
@@ -145,6 +153,12 @@ pub fn remove_host(path: &Path, alias: &str) -> Result<(), String> {
 
 pub fn rename_host(path: &Path, old: &str, new: &str) -> Result<(), String> {
     let mut lines = read_lines(path)?;
+    if !valid_alias(new) {
+        return Err("invalid alias".into());
+    }
+    if !old.eq_ignore_ascii_case(new) && load(path).iter().any(|h| h.alias.eq_ignore_ascii_case(new)) {
+        return Err(format!("alias '{new}' already exists"));
+    }
     let mut changed = false;
     for line in lines.lines.iter_mut() {
         if is_host_line(line, old) {
@@ -168,21 +182,24 @@ pub fn add_host(
     identity: Option<&str>,
     port: Option<u16>,
 ) -> Result<(), String> {
-    let mut existing = std::fs::read_to_string(path).unwrap_or_default();
-    if !existing.is_empty() && !existing.ends_with('\n') {
-        existing.push('\n');
-    }
-    existing.push('\n');
-    existing.push_str(&format!("Host {}\n", alias));
-    existing.push_str(&format!("    HostName {}\n", hostname));
-    existing.push_str(&format!("    User {}\n", user));
+    use std::io::Write;
+    let mut block = String::new();
+    block.push('\n');
+    block.push_str(&format!("Host {}\n", alias));
+    block.push_str(&format!("    HostName {}\n", hostname));
+    block.push_str(&format!("    User {}\n", user));
     if let Some(p) = port {
-        existing.push_str(&format!("    Port {}\n", p));
+        block.push_str(&format!("    Port {}\n", p));
     }
     if let Some(id) = identity {
-        existing.push_str(&format!("    IdentityFile {}\n", id));
+        block.push_str(&format!("    IdentityFile {}\n", id));
     }
-    std::fs::write(path, existing).map_err(|e| format!("{}: {e}", path.display()))
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(block.as_bytes()))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Derive a short alias from a hostname, the way the PowerShell version did.

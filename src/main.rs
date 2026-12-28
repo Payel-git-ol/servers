@@ -1,3 +1,4 @@
+mod add;
 mod agents;
 mod menu;
 mod sshconfig;
@@ -43,7 +44,7 @@ fn run(args: &[String]) -> Result<(), String> {
             list_hosts(&hosts);
             Ok(())
         }
-        "add" => add_server(&config),
+        "add" => add::server(&config, &hosts, rest),
         "remove" | "rm" => {
             let alias = rest.first().ok_or("usage: servers remove <alias>")?;
             sshconfig::remove_host(&config, alias)?;
@@ -290,58 +291,6 @@ fn edit_config(config: &Path) {
             }
         });
     let _ = Command::new(editor).arg(config).status();
-}
-
-fn add_server(config: &Path) -> Result<(), String> {
-    let address = util::ask("server (user@host): ")?;
-    let (user, hostname) = address
-        .split_once('@')
-        .ok_or("invalid format, expected user@host")?;
-    if user.is_empty() || hostname.is_empty() {
-        return Err("invalid format, expected user@host".to_string());
-    }
-    let password = util::read_password("password (used once, to install your key): ")?;
-    let pubkey = util::ensure_key()?;
-    let key_body = fs::read_to_string(&pubkey).map_err(|e| format!("{}: {e}", pubkey.display()))?;
-    let key_body = key_body.trim();
-
-    let remote_cmd = format!(
-        "mkdir -p ~/.ssh && printf '%s\\n' {} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
-        util::sh_quote(key_body)
-    );
-
-    println!("{}", info(&format!("installing key on {} ...", address)));
-    let status = Command::new("sshpass")
-        .args([
-            "-p",
-            &password,
-            "ssh",
-            "-o",
-            "PreferredAuthentications=password",
-            "-o",
-            "StrictHostKeyChecking=accept-new",
-            "-o",
-            "ConnectTimeout=10",
-            &address,
-            &remote_cmd,
-        ])
-        .status()
-        .map_err(|e| format!("sshpass: {e} (is sshpass installed?)"))?;
-    if !status.success() {
-        return Err("could not install the key on the server".to_string());
-    }
-
-    let alias = sshconfig::alias_for(hostname);
-    sshconfig::add_host(
-        config,
-        &alias,
-        hostname,
-        user,
-        Some("~/.ssh/lefine"),
-        None,
-    )?;
-    println!("{} added '{}' to ~/.ssh/config — try: ssh {}", ok("ok:"), alias, alias);
-    Ok(())
 }
 
 fn list_agents() {

@@ -22,6 +22,10 @@ use util::{dim, err, info, ok, warn};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(any(not(target_os = "linux"), feature = "portable"))]
+    if session::answer_askpass(&args) {
+        return;
+    }
     if let Err(e) = run(&args) {
         eprintln!("{} {}", err("error:"), e);
         std::process::exit(1);

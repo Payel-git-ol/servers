@@ -30,7 +30,16 @@ if [ "$1" = -G ]; then
     printf 'hostname example.test\nport 2222\n'
 elif [ "$1" = -i ]; then
     # Require OpenSSH to read this exact key and record only its public half.
-    ssh-keygen -y -P '' -f "$2" > "$HOME/public"
+    if [ -n "${SERVERS_TEMP_KEY_NAME:-}" ]; then
+        # The portable file itself must be encrypted. Adapt ssh-keygen's
+        # generic prompt to the key-specific prompt sent by ssh.
+        if ssh-keygen -y -P '' -f "$2" >/dev/null 2>&1; then exit 1; fi
+        if "$SSH_ASKPASS" "Password:" >/dev/null; then exit 1; fi
+        export HELPER="$SSH_ASKPASS" KEY="$2"
+        SSH_ASKPASS="$HOME/bin/askpass" ssh-keygen -y -f "$2" > "$HOME/public"
+    else
+        ssh-keygen -y -P '' -f "$2" > "$HOME/public"
+    fi
     printf '%s\n' "$2" > "$HOME/identity"
     case "$*" in *"command -v tmux"*) echo tmux ;; esac
 fi
@@ -40,6 +49,15 @@ case "$*" in *"reject.test"*) exit 1 ;; esac
         .unwrap();
         fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    let askpass = bin.join("askpass");
+    fs::write(
+        &askpass,
+        r#"#!/bin/sh
+exec "$HELPER" "Enter passphrase for key '$KEY': "
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(askpass, fs::Permissions::from_mode(0o700)).unwrap();
     home
 }
 

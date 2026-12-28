@@ -8,7 +8,7 @@ use aes_gcm::{
 use base64ct::{Base64UrlUnpadded, Encoding};
 use ml_kem::{ml_kem_1024::Ciphertext, Decapsulate, DecapsulationKey1024, Encapsulate};
 use sha2::{Digest, Sha512};
-use ssh_key::{private::Ed25519Keypair, LineEnding, PrivateKey};
+use ssh_key::{private::Ed25519Keypair, PrivateKey};
 use std::fs;
 use std::io::{Read, Write};
 use tempfile::{Builder, TempPath};
@@ -42,10 +42,14 @@ pub struct NewKey {
     pub file: TempPath,
 }
 
-pub fn generate(endpoint: &str) -> Result<NewKey, String> {
+pub fn random_secret() -> Result<Zeroizing<String>, String> {
     let mut random = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *random).map_err(|e| e.to_string())?;
-    let secret = Zeroizing::new(Base64UrlUnpadded::encode_string(&*random));
+    Ok(Zeroizing::new(Base64UrlUnpadded::encode_string(&*random)))
+}
+
+pub fn generate(endpoint: &str) -> Result<NewKey, String> {
+    let secret = random_secret()?;
     let mut seed = Zeroizing::new([0u8; 32]);
     getrandom::fill(&mut *seed).map_err(|e| e.to_string())?;
     let key = PrivateKey::from(Ed25519Keypair::from_seed(&seed));
@@ -119,7 +123,7 @@ fn open(secret: &str, endpoint: &str, data: &[u8]) -> Result<PrivateKey, String>
     )))
 }
 
-pub fn unlock(host: &Host, identity: &str) -> Result<Zeroizing<String>, String> {
+pub fn unlock(host: &Host, identity: &str) -> Result<PrivateKey, String> {
     let path = util::expand_path(identity);
     let mut data = Vec::new();
     fs::File::open(&path)
@@ -127,9 +131,7 @@ pub fn unlock(host: &Host, identity: &str) -> Result<Zeroizing<String>, String> 
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let prompt = format!("{} — Post-quantum key: ", host.alias);
     let secret = util::read_password(&prompt)?;
-    open(&secret, &host.endpoint(), &data)?
-        .to_openssh(LineEnding::LF)
-        .map_err(|e| format!("SSH private key: {e}"))
+    open(&secret, &host.endpoint(), &data)
 }
 
 #[cfg(test)]

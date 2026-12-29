@@ -39,7 +39,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.5.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.5.1 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -62,7 +62,7 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.5.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.5.1 sh
 ```
 
 ### Manual download
@@ -87,7 +87,9 @@ LTO, one codegen unit, `panic = "abort"`, symbols stripped. Tests are
 Runtime requirements:
 
 - `ssh` and `scp` on your machine (Windows 10+ ships OpenSSH)
-- `sshpass` only if you enter a password during setup
+- `sshpass` is optional for a password-based setup. Without it, OpenSSH asks
+  `servers` for the password through `SSH_ASKPASS` (needs
+  `SSH_ASKPASS_REQUIRE=force`, available in Windows OpenSSH and OpenSSH 8.4+)
 - `tmux` or `screen` on the server for agent sessions (everything else works
   without them; the tool says so when a session cannot be made durable)
 
@@ -582,7 +584,8 @@ otherwise as a command to run over ssh — so `servers lion ls` still means
   you do not want a local duplicate
 - without `tmux`/`screen` on the server an agent session still runs, but it ends
   with the connection; the tool warns before that happens
-- `servers add` needs `sshpass` only for a password-based install
+- `servers add` uses `sshpass` for a password-based install when it is on
+  `PATH`; otherwise it uses OpenSSH `SSH_ASKPASS`
 - mirror mode is files only: directory permissions are created as needed, uploads
   reuse the server file's mode when it already exists, otherwise `0644`; hardlinks,
   device files and special files are ignored

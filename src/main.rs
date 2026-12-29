@@ -27,6 +27,9 @@ fn main() {
     if session::answer_askpass(&args) {
         return;
     }
+    if add::answer_askpass(&args) {
+        return;
+    }
     if let Err(e) = run(&args) {
         eprintln!("{} {}", err("error:"), e);
         std::process::exit(1);

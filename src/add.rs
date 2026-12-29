@@ -129,13 +129,34 @@ impl<'a> Login<'a> {
             "umask 077 && mkdir -p ~/.ssh && printf '%s\\n' {} >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys",
             util::sh_quote(public_key.trim())
         );
+        let use_sshpass = matches!(self, Self::Password(_)) && util::which("sshpass").is_some();
         let mut cmd = match self {
             Self::Configured => Command::new("ssh"),
-            Self::Password(_) => {
+            Self::Password(_) if use_sshpass => {
                 let mut cmd = Command::new("sshpass");
                 // Keep the password out of the process list and environment.
                 cmd.args(["-d", "0", "ssh", "-o", "PreferredAuthentications=password"])
                     .stdin(Stdio::piped());
+                cmd
+            }
+            Self::Password(password) => {
+                // No sshpass: let OpenSSH ask this same binary for the password
+                // through SSH_ASKPASS. The helper answers only password prompts.
+                let helper = std::env::current_exe()
+                    .map_err(|e| format!("current executable: {e}"))?;
+                let mut cmd = Command::new("ssh");
+                cmd.env("SSH_ASKPASS", helper)
+                    .env("SSH_ASKPASS_REQUIRE", "force")
+                    .env("SERVERS_ADD_PASSWORD", &**password)
+                    .args([
+                        "-o",
+                        "PreferredAuthentications=password",
+                        "-o",
+                        "BatchMode=no",
+                        "-o",
+                        "NumberOfPasswordPrompts=1",
+                    ])
+                    .stdin(Stdio::null());
                 cmd
             }
             Self::Identity(path) => {
@@ -165,7 +186,7 @@ impl<'a> Login<'a> {
             ])
             .spawn()
             .map_err(|e| format!("{}: {e}", cmd.get_program().to_string_lossy()))?;
-        let sent = if let Self::Password(password) = self {
+        let sent = if let (Self::Password(password), true) = (self, use_sshpass) {
             writeln!(child.stdin.take().unwrap(), "{password}")
         } else {
             Ok(())
@@ -176,6 +197,24 @@ impl<'a> Login<'a> {
         }
         Ok(())
     }
+}
+
+const ADD_PASSWORD: &str = "SERVERS_ADD_PASSWORD";
+
+/// Run instead of the CLI when OpenSSH calls this binary as `SSH_ASKPASS`.
+/// Only answers password prompts for a password-based `servers add`.
+pub fn answer_askpass(args: &[String]) -> bool {
+    let Ok(password) = std::env::var(ADD_PASSWORD) else {
+        return false;
+    };
+    if let [prompt] = args {
+        let lower = prompt.to_ascii_lowercase();
+        if lower.ends_with("password: ") || lower.ends_with("password:") {
+            println!("{password}");
+            return true;
+        }
+    }
+    std::process::exit(1)
 }
 
 pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), String> {

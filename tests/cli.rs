@@ -231,6 +231,39 @@ fn ordinary_add_still_supports_password_and_private_key_installation() {
 }
 
 #[test]
+fn password_add_uses_askpass_when_sshpass_is_missing() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::remove_file(home.join("bin/sshpass")).unwrap();
+    run(home, &["add"], "user@five.test\nP\n initial password \n", true);
+    let log = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(log.contains("ssh -o PreferredAuthentications=password"));
+    assert!(!log.contains("sshpass"));
+    let config = fs::read_to_string(home.join(".ssh/config")).unwrap();
+    assert!(config.contains("HostName five.test"));
+
+    // The same binary acts as SSH_ASKPASS: password prompts only.
+    let helper = env!("CARGO_BIN_EXE_servers");
+    let ok = Command::new(helper)
+        .arg("root@example.test's password: ")
+        .env("SERVERS_ADD_PASSWORD", "s3cret pass")
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    assert_eq!(
+        String::from_utf8(ok.stdout).unwrap().trim_end(),
+        "s3cret pass"
+    );
+    let hostkey = Command::new(helper)
+        .arg("Are you sure you want to continue connecting (yes/no/[fingerprint])? ")
+        .env("SERVERS_ADD_PASSWORD", "s3cret pass")
+        .output()
+        .unwrap();
+    assert!(!hostkey.status.success());
+    assert!(hostkey.stdout.is_empty());
+}
+
+#[test]
 fn invalid_flags_and_failed_installation_never_activate_an_alias() {
     let dir = fixture();
     let home = dir.path();

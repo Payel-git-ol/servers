@@ -1,7 +1,7 @@
 # Install the latest servers.exe for Windows and add it to the user PATH.
 #   irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1 | iex
 # Optional parameters when run from a file:
-#   .\install.ps1 -Version v0.3.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+#   .\install.ps1 -Version v0.4.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 #   .\install.ps1 -BinaryPath .\target\release\servers.exe
 
 param(

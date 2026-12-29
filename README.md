@@ -16,6 +16,8 @@ session that dies when the network blinks.
 servers                        # pick a server and connect
 servers lion                   # connect
 servers lion "docker ps"       # run one command there
+servers deploy                 # pick a host for this project's *.csd.toml
+servers lion deploy            # deploy directly to lion
 servers lion opencode          # opencode in ~ on lion
 servers lion opencode "workspaces/pay3flow"
 ```
@@ -230,6 +232,35 @@ with `SSH_ASKPASS_REQUIRE=force` support. The temporary file is removed when
 the command returns. Protected operations disable agent use, forwarding
 and connection sharing.
 
+#### Protect an existing alias
+
+Use the same protection for a host you added earlier or listed directly in
+`~/.ssh/config`. Keep a recovery login available and use a trusted terminal.
+
+```console
+$ servers 193 update --hashed=quantum
+password or path to SSH config/private key (Enter for current SSH login):
+installing key on 193 ...
+ok: updated '193' in ~/.ssh/config — try: servers 193
+ML-KEM-1024 + AES-256-GCM encrypted key: /home/me/.servers/keys/key-….pq
+Keep this secret off the server. It will only be shown once.
+Post-quantum key: <generated secret>
+```
+
+Press Enter to use the current SSH login, including a configured key, agent
+or OpenSSH password prompt. You can also supply a one-time password (requires
+`sshpass`), private key path or trusted SSH config as during setup. An alternate
+config must resolve the alias to the same user, hostname and port.
+
+The CLI installs a fresh public key, then replaces the alias's `IdentityFile`
+entries with one encrypted identity. It keeps the other SSH settings and
+leaves the old config in place if installation fails. Repeating the update
+on an already protected host is an error. The password and setup files are
+never copied into the encrypted identity. **Save the new secret separately**
+and test `servers 193 uptime`. Other hosts may share the old key, so the CLI
+leaves key files and existing server logins alone. Revoke obsolete access on
+the server after testing.
+
 ### 3. Moving files
 
 ```console
@@ -318,10 +349,54 @@ so that **the same command reattaches to the same session**.
 | Upload | `scp ./a.png root@195.211.98.193:/var/www/` | `servers 193 send ./a.png in /var/www` |
 | Download | `scp root@195.211.98.193:/var/log/x.log .` | `servers 193 get /var/log/x.log` |
 | One command | `ssh root@195.211.98.193 "docker ps"` | `servers 193 "docker ps"` |
+| Project deployment | `ssh`, `cd`, run the deployment steps | `servers deploy` or `servers 193 deploy` |
 | Rename / remove host | hand-edit the file | `servers rename`, `servers remove` |
 | Are hosts up? | hand-written loop | `servers test` |
 | Agent on server files, survives drops | `ssh`, `cd`, `tmux new -A -s …`, remember the name | `servers 193 opencode "path"` |
 | Anything exotic | `ssh -o …` | `servers 193` opens the same real ssh |
+
+---
+
+## Deploy a project
+
+Put one [`deploy-config.csd.toml`](examples/deploy-config.csd.toml) in your
+project. Any filename ending in `.csd.toml` works. Both fields are required.
+
+```toml
+path = "workspaces/app"
+commands = [
+    "git pull --ff-only",
+    "./deploy.sh",
+]
+```
+
+Choose the destination at the terminal. The project file contains no server
+name or credentials.
+
+```console
+$ servers deploy
+deploy to which server?
+type to filter · arrows to move · enter to select
+> 193                root@195.211.98.193
+  lion               lion@164.5.250.41
+
+$ servers 193 deploy
+deploy to 193...
+```
+
+The search starts in the current directory. Inside a Git checkout it walks
+up to the checkout root and uses the nearest directory with a matching file.
+Outside Git, run from the directory containing the file. Missing, ambiguous
+or invalid files stop deployment before SSH starts.
+
+**Review the commands before deploying a project.** They run with your
+selected account's permissions in one remote `sh -e` session. The directory
+must already exist. Relative paths and `~/` start in the remote user's home,
+and absolute paths work too. The example assumes an existing checkout with
+a deployment script. Only the commands run remotely, with their output
+streamed to your terminal. Use `servers send` for separate file uploads.
+A failed directory change or command stops the deployment and returns an
+error. A protected alias prompts once for its secret.
 
 ---
 
@@ -464,6 +539,7 @@ servers                                  pick a server and connect
 servers list                             list configured servers
 servers add                              install a key using a password or SSH file
 servers add --hashed=quantum             install a new key protected with ML-KEM and AES
+servers <alias> update --hashed=quantum  protect an existing login with a new key
 servers remove <alias>                   drop it from ~/.ssh/config
 servers rename <old> <new>               rename an alias
 servers edit                             open ~/.ssh/config in your editor
@@ -471,6 +547,8 @@ servers test                             check every server
 
 servers <alias>                          connect
 servers <alias> "<cmd>"                  run a command there
+servers deploy                           deploy the project (pick a server)
+servers <alias> deploy                   run the project's *.csd.toml on this server
 servers send <path> [in <dest>]          upload (pick a server)
 servers <alias> send <path> [in <dest>]  upload
 servers get <path> [in <dest>]           download (pick a server)

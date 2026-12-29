@@ -15,14 +15,14 @@ pub struct Host {
 impl Host {
     pub fn endpoint(&self) -> String {
         let user = if self.user.is_empty() {
-            "?".to_string()
+            "?"
         } else {
-            self.user.clone()
+            &self.user
         };
         let host = if self.hostname.is_empty() {
-            "?".to_string()
+            &self.alias
         } else {
-            self.hostname.clone()
+            &self.hostname
         };
         format!("{}@{}", user, host)
     }
@@ -56,42 +56,41 @@ fn aliases(value: &str) -> impl Iterator<Item = &str> {
 
 pub fn parse(text: &str) -> Vec<Host> {
     let mut hosts = Vec::new();
-    let mut current: Option<Host> = None;
+    let mut block = 0;
     for line in text.lines() {
         let (key, value) = directive(line);
-        if key.eq_ignore_ascii_case("host") || key.eq_ignore_ascii_case("match") {
-            if let Some(h) = current.take() {
-                hosts.push(h);
-            }
-            if key.eq_ignore_ascii_case("host") {
-                if let Some(alias) = aliases(value).next().filter(|a| usable_alias(a)) {
-                    current = Some(Host {
-                        alias: alias.into(),
-                        ..Default::default()
-                    });
-                }
+        let key = key.to_ascii_lowercase();
+        if key == "host" || key == "match" {
+            block = hosts.len();
+            if key == "host" {
+                hosts.extend(
+                    aliases(value)
+                        .filter(|a| usable_alias(a))
+                        .map(|alias| Host {
+                            alias: alias.into(),
+                            ..Default::default()
+                        }),
+                );
             }
             continue;
         }
-        let Some(h) = current.as_mut() else {
-            continue;
-        };
-        match key.to_ascii_lowercase().as_str() {
-            "hostname" => h.hostname = value.into(),
-            "user" => h.user = value.into(),
-            "port" => h.port = value.parse().ok(),
-            "identityfile" => {
-                // A later ordinary identity must not turn off the unlock prompt.
-                let value = value.split(" #").next().unwrap().trim().trim_matches('"');
-                if h.identity.is_none() || crate::quantum::protected(value) {
-                    h.identity = Some(value.to_string());
+        // Apply directives to every literal alias on the Host line.
+        let value = value.split(" #").next().unwrap().trim().trim_matches('"');
+        for h in &mut hosts[block..] {
+            match key.as_str() {
+                "hostname" => h.hostname = value.into(),
+                "user" => h.user = value.into(),
+                "port" => h.port = value.parse().ok(),
+                "identityfile" => {
+                    // A later ordinary identity must not turn off the unlock prompt.
+                    if h.identity.is_none() || crate::quantum::protected(value) {
+                        h.identity = Some(value.to_string());
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
     }
-
-    hosts.extend(current);
     hosts
 }
 
@@ -187,10 +186,10 @@ fn with_identity(text: &str, alias: &str, identity: &str) -> Result<String, Stri
             out.push_str(line);
         }
     }
+    if !out.ends_with('\n') {
+        out.push_str(sep);
+    }
     if !replaced {
-        if !out.ends_with('\n') {
-            out.push_str(sep);
-        }
         out.push_str(&format!("    IdentityFile {identity}{sep}"));
     }
     if !others.is_empty() {
@@ -355,6 +354,19 @@ mod tests {
         assert_eq!(hosts[0].identity.as_deref(), Some("new"));
         assert_eq!(hosts[1].identity.as_deref(), Some("shared"));
         assert!(with_identity("Host demo\nHost Demo\n", "demo", "new").is_err());
+    }
+
+    #[test]
+    fn a_secondary_alias_can_be_upgraded_without_changing_its_sibling() {
+        let original = "Host first second\n IdentityFile shared\n User me";
+        let hosts = parse(original);
+        assert_eq!(hosts[1].endpoint(), "me@second");
+        let updated = with_identity(original, "second", "new").unwrap();
+        let hosts = parse(&updated);
+        assert_eq!(hosts[0].endpoint(), "me@second");
+        assert_eq!(hosts[0].identity.as_deref(), Some("new"));
+        assert_eq!(hosts[1].endpoint(), "me@first");
+        assert_eq!(hosts[1].identity.as_deref(), Some("shared"));
     }
 
     #[test]

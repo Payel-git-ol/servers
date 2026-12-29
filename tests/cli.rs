@@ -183,6 +183,7 @@ fn protected_add_and_all_connection_paths_use_the_installed_key() {
         assert!(!log.is_empty() && !log.contains(secret));
         assert!(log.lines().all(|line| line.contains(" -i ")
             && line.contains("IdentityAgent=none")
+            && line.contains("PubkeyAuthentication=yes")
             && line.contains("ControlPath=none")));
         let public = fs::read_to_string(home.join("public")).unwrap();
         assert!(!public.is_empty() && install.contains(public.trim()));

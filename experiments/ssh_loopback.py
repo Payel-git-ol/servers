@@ -2,6 +2,7 @@
 import asyncio
 import pathlib
 import re
+import secrets
 import shlex
 import tempfile
 
@@ -18,6 +19,7 @@ async def verify(home):
     (home / "initial").chmod(0o600)
     allowed = [key.convert_to_public()]
     connections = []
+    password = None
 
     class SFTP(asyncssh.SFTPServer):
         def exit(self):
@@ -32,6 +34,12 @@ async def verify(home):
 
         def validate_public_key(self, username, supplied):
             return username == "tester" and supplied in allowed
+
+        def password_auth_supported(self):
+            return password is not None
+
+        def validate_password(self, username, supplied):
+            return username == "tester" and supplied == password
 
     async def handle(process):
         if "authorized_keys" in process.command:
@@ -59,9 +67,11 @@ async def verify(home):
         process.exit(0)
 
     async def run(*args, data="", ok=True):
+        env = {"PATH": f"{home}:/usr/bin:/bin", "HOME": str(home), "NO_COLOR": "1"}
+        if password is not None:
+            env.update(SSH_ASKPASS=str(home / "askpass"), SSH_ASKPASS_REQUIRE="force")
         proc = await asyncio.create_subprocess_exec(
-            BINARY, *args, cwd=home,
-            env={"PATH": f"{home}:/usr/bin:/bin", "HOME": str(home), "NO_COLOR": "1"},
+            BINARY, *args, cwd=home, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate(data.encode())
@@ -147,6 +157,26 @@ commands = ["false", "touch skipped"]
         await run("legacy", "deploy", data=secret, ok=False)
         assert not (site / "skipped").exists()
         print("Updated an existing alias and verified deployment and failure over SSH")
+
+        # A password-only client configuration must allow the new public key
+        # after the upgrade, even when the old password no longer works.
+        with (home / ".ssh/config").open("a") as config:
+            config.write(f"""Host password
+    HostName 127.0.0.1
+    User tester
+    Port {server.get_port()}
+    PubkeyAuthentication no
+    PreferredAuthentications password
+""")
+        password = secrets.token_hex()
+        (home / "askpass").write_text(f"#!/bin/sh\necho {password}\n")
+        (home / "askpass").chmod(0o700)
+        out = await run("password", "update", "--hashed=quantum", data="\n")
+        password = None
+        (home / "askpass").unlink()
+        secret = out.split("Post-quantum key: ")[1].strip() + "\n"
+        assert "login-ok" in await run("password", "uptime", data=secret)
+        print("Upgraded password-only SSH settings and connected with the new key")
 
 
 with tempfile.TemporaryDirectory() as tmp:

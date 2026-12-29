@@ -24,11 +24,20 @@ servers lion opencode "workspaces/pay3flow"
 
 ## Install
 
-Download `servers.exe` from the [releases page](../../releases) and put it on `PATH`:
+### Windows (PowerShell)
+
+The installer downloads `servers.exe`, verifies its SHA-256 checksum, places it
+in `%LOCALAPPDATA%\Programs\servers\servers.exe`, and adds that directory to
+your **user** `PATH`:
 
 ```powershell
-New-Item -ItemType Directory -Force "$env:USERPROFILE\bin" | Out-Null
-Move-Item .\servers.exe "$env:USERPROFILE\bin\servers.exe"
+irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1 | iex
+```
+
+Or download `install.ps1` and run it with options:
+
+```powershell
+.\install.ps1 -Version v0.3.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -38,11 +47,34 @@ executable takes over:
 notepad $PROFILE
 ```
 
-Build from source instead (Rust 1.89+):
+### Linux / WSL
+
+```sh
+curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh | sh
+```
+
+The installer downloads `servers-linux-x86_64`, verifies `SHA256SUMS`, installs
+it as `~/.local/bin/servers`, and adds that directory to your shell profile
+(`~/.bashrc`, `~/.profile`, `~/.zshrc`, or the fish config). Override
+`INSTALL_DIR` or `VERSION` if needed:
+
+```sh
+curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.3.0 sh
+```
+
+### Manual download
+
+Release assets: `servers.exe` (Windows) and `servers-linux-x86_64` (Linux).
+Put the binary on `PATH` yourself if you prefer not to run an installer.
+
+### Build from source
+
+Rust 1.89+:
 
 ```bash
 cargo build --release --bin servers
-# -> target/release/servers.exe
+# -> target/release/servers.exe (Windows) or target/release/servers (Linux)
 ```
 
 The release profile is tuned for a small, self-contained binary: `opt-level = "z"`,

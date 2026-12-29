@@ -1,5 +1,6 @@
 mod add;
 mod agents;
+mod deploy;
 mod menu;
 mod quantum;
 mod session;
@@ -51,6 +52,15 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "add" => add::server(&config, &hosts, rest),
+        "deploy" => {
+            if !rest.is_empty() {
+                return Err("usage: servers [<alias>] deploy".into());
+            }
+            match pick_host(&hosts, "deploy to which server?")? {
+                Some(host) => deploy::run(host),
+                None => Ok(()),
+            }
+        }
         "remove" | "rm" => {
             let alias = rest.first().ok_or("usage: servers remove <alias>")?;
             sshconfig::remove_host(&config, alias)?;
@@ -105,6 +115,12 @@ fn alias_command(host: &sshconfig::Host, rest: &[String]) -> Result<(), String> 
     let alias = &host.alias;
     let action = rest.first().map(String::as_str);
     match action {
+        Some("deploy") => {
+            if rest.len() != 1 {
+                return Err("usage: servers [<alias>] deploy".into());
+            }
+            return deploy::run(host);
+        }
         Some("ws" | "workspaces") => {
             list_workspaces(Some(alias));
             return Ok(());
@@ -185,24 +201,26 @@ fn ssh_run(session: &Session, command: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn menu_connect(hosts: &[sshconfig::Host]) -> Result<(), String> {
+fn pick_host<'a>(
+    hosts: &'a [sshconfig::Host],
+    title: &str,
+) -> Result<Option<&'a sshconfig::Host>, String> {
     if hosts.is_empty() {
         return Err("no hosts in ~/.ssh/config (try `servers add`)".to_string());
     }
-    let items = host_items(hosts);
-    match menu::pick(&items, "servers — select a server") {
-        Some(i) => ssh_connect(&Session::open(&hosts[i])?),
+    Ok(menu::pick(&host_items(hosts), title).map(|i| &hosts[i]))
+}
+
+fn menu_connect(hosts: &[sshconfig::Host]) -> Result<(), String> {
+    match pick_host(hosts, "servers — select a server")? {
+        Some(host) => ssh_connect(&Session::open(host)?),
         None => Ok(()),
     }
 }
 
 fn menu_run(hosts: &[sshconfig::Host], command: &str) -> Result<(), String> {
-    if hosts.is_empty() {
-        return Err("no hosts in ~/.ssh/config (try `servers add`)".to_string());
-    }
-    let items = host_items(hosts);
-    match menu::pick(&items, &format!("run '{}' on which server?", command)) {
-        Some(i) => ssh_run(&Session::open(&hosts[i])?, command),
+    match pick_host(hosts, &format!("run '{}' on which server?", command))? {
+        Some(host) => ssh_run(&Session::open(host)?, command),
         None => Ok(()),
     }
 }
@@ -226,18 +244,14 @@ fn pick_and_transfer(
     dest: Option<&str>,
     upload: bool,
 ) -> Result<(), String> {
-    if hosts.is_empty() {
-        return Err("no hosts in ~/.ssh/config (try `servers add`)".to_string());
-    }
-    let items = host_items(hosts);
     let title = if upload {
         "upload to which server?"
     } else {
         "download from which server?"
     };
-    match menu::pick(&items, title) {
-        Some(i) => {
-            let session = Session::open(&hosts[i])?;
+    match pick_host(hosts, title)? {
+        Some(host) => {
+            let session = Session::open(host)?;
             if upload {
                 xfer::send(&session, &util::expand_path(path), dest)
             } else {
@@ -809,6 +823,8 @@ fn help() {
     println!("  servers test                         check every server");
     println!("  servers <alias>                      connect");
     println!("  servers <alias> \"<cmd>\"              run a command there");
+    println!("  servers deploy                       pick a server for this project's *.csd.toml");
+    println!("  servers <alias> deploy               run the project's deployment commands there");
     println!("  servers send <path> [in <dest>]      upload a file (pick a server)");
     println!("  servers <alias> send <path> [in <dest>]");
     println!("  servers get <path> [in <dest>]       download a file (pick a server)");

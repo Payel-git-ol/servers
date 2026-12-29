@@ -44,6 +44,8 @@ elif [ "$1" = -i ]; then
     case "$*" in *"command -v tmux"*) echo tmux ;; esac
 fi
 case "$*" in *"reject.test"*) exit 1 ;; esac
+for last do :; done
+case "$last" in "sh -ec "*) exec sh -c "$last" ;; esac
 "#,
         )
         .unwrap();
@@ -258,4 +260,89 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
     run(home, &["prod"], secret, true);
     let actual = fs::read_to_string(home.join("public")).unwrap();
     assert!(!actual.is_empty() && log.contains(actual.trim()));
+}
+
+#[test]
+fn deploy_uses_the_selected_alias_and_runs_the_project_commands_in_order() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(
+        home.join(".ssh/config"),
+        "Host 193\n  HostName first.test\n  User root\nHost lion\n  HostName second.test\n  User lion\n",
+    )
+    .unwrap();
+    let path = "site's $(touch unexpected)";
+    let remote = home.join(path);
+    fs::create_dir(&remote).unwrap();
+    let config = home.join("release.csd.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"path = "{path}"
+commands = [
+    "version=deployed",
+    'echo "$version" > result',
+    "cat result",
+]
+"#
+        ),
+    )
+    .unwrap();
+
+    let output = run(home, &["193", "deploy"], "", true);
+    assert!(output.contains("deploy to 193..."));
+    assert!(output.contains("deployed\n"));
+    assert_eq!(
+        fs::read_to_string(remote.join("result")).unwrap(),
+        "deployed\n"
+    );
+    assert!(!home.join("unexpected").exists());
+    let output = run(home, &["deploy"], "2\n", true);
+    assert!(output.contains("deploy to which server?"));
+    assert!(output.contains("lion@second.test"));
+    assert!(output.contains("deploy to lion..."));
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("ssh 193 ") && calls.contains("ssh lion "));
+    run(home, &["deploy"], "\n", true);
+    assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), calls);
+
+    for (path, commands) in [
+        ("~/missing", r#""touch unwanted""#),
+        ("~", r#""false", "touch unwanted""#),
+        ("~", r#""false && true", "touch unwanted""#),
+    ] {
+        fs::write(&config, format!("path = '{path}'\ncommands = [{commands}]")).unwrap();
+        run(home, &["193", "deploy"], "", false);
+        assert!(!home.join("unwanted").exists());
+    }
+}
+
+#[test]
+fn deploy_requires_one_valid_config_before_contacting_ssh() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".git")).unwrap();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    fs::write(home.join("other.toml"), "").unwrap();
+    run(home, &["demo", "deploy"], "", false);
+    let config = home.join("deploy-config.csd.toml");
+    for data in [
+        "invalid toml",
+        "commands = ['true']",
+        "path = '~'",
+        "path = '  '\ncommands = ['true']",
+        "path = '~'\ncommands = []",
+        "path = '~'\ncommands = [' ']",
+        "path = '~'\ncommands = ['true']\nserver = 'other'",
+    ] {
+        fs::write(&config, data).unwrap();
+        run(home, &["demo", "deploy"], "", false);
+    }
+    fs::write(&config, "path = '/'\ncommands = ['true']").unwrap();
+    run(home, &["demo", "deploy", "extra"], "", false);
+    fs::copy(&config, home.join("another.csd.toml")).unwrap();
+    run(home, &["deploy"], "1\n", false);
+    assert!(!home.join("calls").exists());
 }

@@ -111,9 +111,12 @@ fn protected_add_and_all_connection_paths_use_the_installed_key() {
     let output = run(
         home,
         &["add", "--hashed=quantum"],
-        "me@prod\n~/ssh config\n",
+        "me@prod\nC\n~/ssh config\n",
         true,
     );
+    assert!(output.contains(
+        "Select the type of secret for this SSH server: config or password (enter C/P): "
+    ));
     let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
     assert!(!secret.is_empty());
     assert!(!home.join(".ssh/lefine").exists());
@@ -203,14 +206,28 @@ fn protected_add_and_all_connection_paths_use_the_installed_key() {
 fn ordinary_add_still_supports_password_and_private_key_installation() {
     let dir = fixture();
     let home = dir.path();
-    run(home, &["add"], "user@one.test\n initial password \n", true);
-    run(home, &["add"], "user@two.test\n~/.ssh/lefine\n", true);
+    let out = run(
+        home,
+        &["add"],
+        "user@one.test\nx\nP\n initial password \n",
+        true,
+    );
+    assert!(out.contains("enter C for config or P for password"));
+    assert!(out.contains("password (used once): "));
+    let out = run(home, &["add"], "user@two.test\nC\n~/.ssh/lefine\n", true);
+    assert!(out.contains("path to SSH config or private key (used once): "));
     run(home, &["one"], "", true);
     let log = fs::read_to_string(home.join("calls")).unwrap();
     assert!(!log.contains(" initial password "));
     assert!(log.contains("sshpass -d 0 ssh"));
     assert!(log.contains("ssh -o IdentitiesOnly=yes -i "));
     assert!(log.ends_with("ssh one\n"));
+
+    // A missing file is an error, not a password.
+    let missing = run(home, &["add"], "user@three.test\nC\n/no/such/file\n", false);
+    assert!(!missing.contains("installing key"));
+    let bad = run(home, &["add"], "user@four.test\n\n", false);
+    assert!(!bad.contains("installing key"));
 }
 
 #[test]
@@ -229,7 +246,7 @@ fn invalid_flags_and_failed_installation_never_activate_an_alias() {
     let output = run(
         home,
         &["add", "--hashed=quantum"],
-        "user@reject.test\nbootstrap\n",
+        "user@reject.test\nC\nbootstrap\n",
         false,
     );
     assert!(!output.contains("Post-quantum key:"));
@@ -242,7 +259,7 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
     let dir = fixture();
     let home = dir.path();
     let cred = " initial password \n";
-    run(home, &["add"], &format!("me@dev.example\n{cred}"), true);
+    run(home, &["add"], &format!("me@dev.example\nP\n{cred}"), true);
     let legacy = fs::read(home.join(".ssh/lefine")).unwrap();
     let public = fs::read_to_string(home.join(".ssh/lefine.pub")).unwrap();
     fs::write(home.join("calls"), "").unwrap();
@@ -250,7 +267,7 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
     let out = run(
         home,
         &["add", "--hashed=quantum"],
-        &format!("me@prod.example\n{cred}"),
+        &format!("me@prod.example\nP\n{cred}"),
         true,
     );
     let secret = out.split_once("Post-quantum key: ").unwrap().1.trim();
@@ -353,7 +370,7 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
 fn update_upgrades_an_ordinary_add_and_deploy_unlocks_once() {
     let dir = fixture();
     let home = dir.path();
-    run(home, &["add"], "me@dev.test\n initial password \n", true);
+    run(home, &["add"], "me@dev.test\nP\n initial password \n", true);
     let legacy = fs::read(home.join(".ssh/lefine")).unwrap();
     fs::write(home.join("calls"), "").unwrap();
     let output = run(home, &["dev", "update", "--hashed=quantum"], "\n", true);
@@ -410,7 +427,7 @@ fn update_preserves_manual_ssh_settings_and_rolls_back_failed_setup() {
     let output = run(
         home,
         &["193", "update", "--hashed=quantum"],
-        " initial password \n",
+        "P\n initial password \n",
         true,
     );
     let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
@@ -439,11 +456,11 @@ fn update_accepts_an_alternate_login_file_only_for_the_same_destination() {
     .unwrap();
     fs::write(home.join("login file"), config).unwrap();
     let args = &["demo", "update", "--hashed=quantum"];
-    run(home, args, "mismatch\n", false);
+    run(home, args, "C\nmismatch\n", false);
     assert_eq!(fs::read_to_string(&path).unwrap(), config);
     let calls = fs::read_to_string(home.join("calls")).unwrap();
     assert!(!calls.contains("authorized_keys"));
-    let output = run(home, args, "~/login file\n", true);
+    let output = run(home, args, "C\n~/login file\n", true);
     let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
     assert!(fs::read_to_string(home.join("calls"))
         .unwrap()

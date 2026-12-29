@@ -44,6 +44,67 @@ fn resolve(address: &str, config: Option<&Path>) -> Result<Endpoint, String> {
     })
 }
 
+enum Secret {
+    Password(zeroize::Zeroizing<String>),
+    Identity(PathBuf),
+    Config(PathBuf),
+}
+
+// Let OpenSSH parse the file. We only need to distinguish -i from -F.
+fn classify_file(path: PathBuf) -> Result<Secret, String> {
+    let mut header = [0; 64];
+    let n = fs::File::open(&path)
+        .and_then(|mut f| f.read(&mut header))
+        .map_err(|e| format!("cannot read SSH file: {e}"))?;
+    if header[..n].starts_with(b"-----BEGIN ") {
+        Ok(Secret::Identity(path))
+    } else {
+        Ok(Secret::Config(path))
+    }
+}
+
+/// Ask whether the one-time secret is a file or a password. A file path is
+/// shown while typing; only the password is masked.
+/// Returns `None` when `allow_current` is set and the user presses Enter.
+fn ask_secret(allow_current: bool) -> Result<Option<Secret>, String> {
+    let prompt = if allow_current {
+        "Select the type of secret for this SSH server: config or password (enter C/P, Enter for current SSH login): "
+    } else {
+        "Select the type of secret for this SSH server: config or password (enter C/P): "
+    };
+    loop {
+        let choice = util::ask(prompt)?.to_ascii_lowercase();
+        if allow_current && choice.is_empty() {
+            return Ok(None);
+        }
+        match choice.as_str() {
+            "c" | "config" => {
+                let input = util::ask("path to SSH config or private key (used once): ")?;
+                if input.is_empty() {
+                    return Err("expected a path to an SSH config or private key".into());
+                }
+                let path = util::expand_path(&input);
+                if !path.is_file() {
+                    return Err(format!("file not found: {}", path.display()));
+                }
+                return Ok(Some(classify_file(path)?));
+            }
+            "p" | "password" => {
+                let password = util::read_password("password (used once): ")?;
+                if password.is_empty() {
+                    return Err("expected a password".into());
+                }
+                return Ok(Some(Secret::Password(password)));
+            }
+            "" => return Err("expected C (config) or P (password)".into()),
+            _ => println!(
+                "{}",
+                util::err("enter C for config or P for password")
+            ),
+        }
+    }
+}
+
 enum Login<'a> {
     Configured,
     Password(&'a str),
@@ -51,27 +112,17 @@ enum Login<'a> {
     Config(PathBuf),
 }
 
-impl<'a> Login<'a> {
-    fn detect(input: &'a str) -> Result<Self, String> {
-        if input.is_empty() {
-            return Err("expected a password or path".into());
-        }
-        let path = util::expand_path(input);
-        if !path.is_file() {
-            return Ok(Self::Password(input));
-        }
-
-        // Let OpenSSH parse the file. We only need to distinguish -i from -F.
-        let mut header = [0; 64];
-        let n = fs::File::open(&path)
-            .and_then(|mut f| f.read(&mut header))
-            .map_err(|e| format!("cannot read SSH file: {e}"))?;
-        if header[..n].starts_with(b"-----BEGIN ") {
-            Ok(Self::Identity(path))
-        } else {
-            Ok(Self::Config(path))
+impl Secret {
+    fn login(&self) -> Login<'_> {
+        match self {
+            Self::Password(password) => Login::Password(password),
+            Self::Identity(path) => Login::Identity(path.clone()),
+            Self::Config(path) => Login::Config(path.clone()),
         }
     }
+}
+
+impl<'a> Login<'a> {
 
     fn install(&self, address: &str, public_key: &str) -> Result<(), String> {
         let remote = format!(
@@ -148,8 +199,8 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
     if hosts.iter().any(|h| h.alias.eq_ignore_ascii_case(&alias)) {
         return Err(format!("alias '{alias}' already exists (rename it first)"));
     }
-    let input = util::read_password("password or path to SSH config/private key (used once): ")?;
-    let login = Login::detect(&input)?;
+    let input = ask_secret(false)?.ok_or("expected C (config) or P (password)")?;
+    let login = input.login();
     let (hostname, port) = match &login {
         Login::Config(path) => {
             let endpoint = resolve(&address, Some(path))?;
@@ -195,13 +246,10 @@ pub fn update(config: &Path, host: &Host, args: &[String]) -> Result<(), String>
 
     let key = quantum::generate(&host.endpoint())?;
     let update = sshconfig::IdentityUpdate::prepare(config, alias, &key.identity)?;
-    let input = util::read_password(
-        "password or path to SSH config/private key (Enter for current SSH login): ",
-    )?;
-    let login = if input.is_empty() {
-        Login::Configured
-    } else {
-        Login::detect(&input)?
+    let input = ask_secret(true)?;
+    let login = match &input {
+        Some(secret) => secret.login(),
+        None => Login::Configured,
     };
     // -F replaces the normal config. Do not switch the alias to a key
     // installed on a different host, port or account.
@@ -246,21 +294,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_non_file_is_still_a_password_verbatim() {
-        assert!(matches!(
-            Login::detect(" abc/xyz! ").unwrap(),
-            Login::Password(" abc/xyz! ")
-        ));
-    }
-
-    #[test]
     fn detects_config_and_identity_files_by_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("with spaces");
-        let input = path.to_str().unwrap();
         fs::write(&path, "Host test\n  Port 2222\n").unwrap();
-        assert!(matches!(Login::detect(input).unwrap(), Login::Config(p) if p == path));
+        assert!(matches!(classify_file(path.clone()).unwrap(), Secret::Config(p) if p == path));
         fs::write(&path, "-----BEGIN OPENSSH PRIVATE KEY-----\n").unwrap();
-        assert!(matches!(Login::detect(input).unwrap(), Login::Identity(p) if p == path));
+        assert!(matches!(classify_file(path.clone()).unwrap(), Secret::Identity(p) if p == path));
+    }
+
+    #[test]
+    fn a_password_keeps_its_whitespace_verbatim() {
+        let secret = Secret::Password(" abc/xyz! ".to_string().into());
+        assert!(matches!(secret.login(), Login::Password(" abc/xyz! ")));
     }
 }

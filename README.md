@@ -39,7 +39,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.4.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.5.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -62,7 +62,7 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.4.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.5.0 sh
 ```
 
 ### Manual download
@@ -115,7 +115,8 @@ $ scp ./report.pdf root@195.211.98.193:/var/www/app/
 # servers: set the host up once ...
 $ servers add
 server (user@host): root@195.211.98.193
-password or path to SSH config/private key (used once): ****
+Select the type of secret for this SSH server: config or password (enter C/P): P
+password (used once): ****
 installing key on root@195.211.98.193 ...
 ok: added '193' to ~/.ssh/config — try: ssh 193
 
@@ -158,7 +159,8 @@ root@195.211.98.193's password: ********
 # servers: `servers add` installs your public key once ...
 $ servers add
 server (user@host): root@195.211.98.193
-password or path to SSH config/private key (used once): ********
+Select the type of secret for this SSH server: config or password (enter C/P): P
+password (used once): ********
 installing key on root@195.211.98.193 ...
 ok: added '193' to ~/.ssh/config — try: ssh 193
 
@@ -174,14 +176,15 @@ for a single `ssh` call that appends your public key, nothing else.
 
 #### Use a file instead of a password
 
-Both add modes accept an **existing file** at the same masked prompt. Enter a
-trusted OpenSSH configuration file (used with `ssh -F`) or a private key
-(used with `ssh -i`). Relative paths, `~/` and spaces work without shell quotes.
-For a config file, enter `user@alias` to select one of its hosts. OpenSSH
-resolves the hostname and port for the new entry. Other settings in that file
-apply to installation only. Keep any required proxy rules in your normal
-`~/.ssh/config`. Check the path carefully. **Anything that isn't an existing
-file is treated as the password**, including a mistyped path.
+Both add modes accept an **existing file** as the one-time secret. At the
+`Select the type of secret` prompt, enter `C` for an SSH config or private key,
+or `P` for a password. A file path is shown while you type; only the password
+is masked. Enter a trusted OpenSSH configuration file (used with `ssh -F`) or a
+private key (used with `ssh -i`). Relative paths, `~/` and spaces work without
+shell quotes. For a config file, enter `user@alias` to select one of its hosts.
+OpenSSH resolves the hostname and port for the new entry. Other settings in
+that file apply to installation only. Keep any required proxy rules in your
+normal `~/.ssh/config`. A missing file or an empty answer is an error.
 
 #### Protect a key with ML-KEM
 
@@ -190,7 +193,8 @@ Run setup from a trusted terminal without recording its output.
 ```console
 $ servers add --hashed=quantum
 server (user@host): deploy@prod.example.org
-password or path to SSH config/private key (used once): ************
+Select the type of secret for this SSH server: config or password (enter C/P): P
+password (used once): ************
 installing key on deploy@prod.example.org ...
 ok: added 'prod' to ~/.ssh/config — try: servers prod
 ML-KEM-1024 + AES-256-GCM encrypted key: /home/me/.servers/keys/key-….pq
@@ -239,7 +243,7 @@ Use the same protection for a host you added earlier or listed directly in
 
 ```console
 $ servers 193 update --hashed=quantum
-password or path to SSH config/private key (Enter for current SSH login):
+Select the type of secret for this SSH server: config or password (enter C/P, Enter for current SSH login):
 installing key on 193 ...
 ok: updated '193' in ~/.ssh/config — try: servers 193
 ML-KEM-1024 + AES-256-GCM encrypted key: /home/me/.servers/keys/key-….pq
@@ -248,9 +252,10 @@ Post-quantum key: <generated secret>
 ```
 
 Press Enter to use the current SSH login, including a configured key, agent
-or OpenSSH password prompt. You can also supply a one-time password (requires
-`sshpass`), private key path or trusted SSH config as during setup. An alternate
-config must resolve the alias to the same user, hostname and port.
+or OpenSSH password prompt. Enter `P` for a one-time password (requires
+`sshpass`), or `C` for a private key path or trusted SSH config, as during
+setup. An alternate config must resolve the alias to the same user, hostname
+and port.
 
 The CLI installs a fresh public key, then replaces the alias's `IdentityFile`
 entries with one encrypted identity. It keeps the other SSH settings and

@@ -27,7 +27,8 @@ case "${0##*/}" in
         exit 0 ;;
 esac
 if [ "$1" = -G ]; then
-    printf 'hostname example.test\nport 2222\n'
+    case "$*" in *"mismatch"*) echo 'hostname elsewhere.test' ;; esac
+    printf 'hostname example.test\nport 2222\nuser me\n'
 elif [ "$1" = -i ]; then
     # Require OpenSSH to read this exact key and record only its public half.
     if [ -n "${SERVERS_TEMP_KEY_NAME:-}" ]; then
@@ -44,6 +45,8 @@ elif [ "$1" = -i ]; then
     case "$*" in *"command -v tmux"*) echo tmux ;; esac
 fi
 case "$*" in *"reject.test"*) exit 1 ;; esac
+for last do :; done
+case "$last" in "sh -ec "*) exec sh -c "$last" ;; esac
 "#,
         )
         .unwrap();
@@ -180,6 +183,7 @@ fn protected_add_and_all_connection_paths_use_the_installed_key() {
         assert!(!log.is_empty() && !log.contains(secret));
         assert!(log.lines().all(|line| line.contains(" -i ")
             && line.contains("IdentityAgent=none")
+            && line.contains("PubkeyAuthentication=yes")
             && line.contains("ControlPath=none")));
         let public = fs::read_to_string(home.join("public")).unwrap();
         assert!(!public.is_empty() && install.contains(public.trim()));
@@ -258,4 +262,194 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
     run(home, &["prod"], secret, true);
     let actual = fs::read_to_string(home.join("public")).unwrap();
     assert!(!actual.is_empty() && log.contains(actual.trim()));
+}
+
+#[test]
+fn deploy_uses_the_selected_alias_and_runs_the_project_commands_in_order() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(
+        home.join(".ssh/config"),
+        "Host 193\n  HostName first.test\n  User root\nHost lion\n  HostName second.test\n  User lion\n",
+    )
+    .unwrap();
+    let path = "site's $(touch unexpected)";
+    let remote = home.join(path);
+    fs::create_dir(&remote).unwrap();
+    let config = home.join("release.csd.toml");
+    fs::write(
+        &config,
+        format!(
+            r#"path = "{path}"
+commands = [
+    "version=deployed",
+    'echo "$version" > result',
+    "cat result",
+]
+"#
+        ),
+    )
+    .unwrap();
+
+    let output = run(home, &["193", "deploy"], "", true);
+    assert!(output.contains("deploy to 193..."));
+    assert!(output.contains("deployed\n"));
+    assert_eq!(
+        fs::read_to_string(remote.join("result")).unwrap(),
+        "deployed\n"
+    );
+    assert!(!home.join("unexpected").exists());
+    let output = run(home, &["deploy"], "2\n", true);
+    assert!(output.contains("deploy to which server?"));
+    assert!(output.contains("lion@second.test"));
+    assert!(output.contains("deploy to lion..."));
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("ssh 193 ") && calls.contains("ssh lion "));
+    run(home, &["deploy"], "\n", true);
+    assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), calls);
+
+    for (path, commands) in [
+        ("~/missing", r#""touch unwanted""#),
+        ("~", r#""false", "touch unwanted""#),
+        ("~", r#""false && true", "touch unwanted""#),
+    ] {
+        fs::write(&config, format!("path = '{path}'\ncommands = [{commands}]")).unwrap();
+        run(home, &["193", "deploy"], "", false);
+        assert!(!home.join("unwanted").exists());
+    }
+}
+
+#[test]
+fn deploy_requires_one_valid_config_before_contacting_ssh() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".git")).unwrap();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    fs::write(home.join("other.toml"), "").unwrap();
+    run(home, &["demo", "deploy"], "", false);
+    let config = home.join("deploy-config.csd.toml");
+    for data in [
+        "invalid toml",
+        "commands = ['true']",
+        "path = '~'",
+        "path = '  '\ncommands = ['true']",
+        "path = '~'\ncommands = []",
+        "path = '~'\ncommands = [' ']",
+        "path = '~'\ncommands = ['true']\nserver = 'other'",
+    ] {
+        fs::write(&config, data).unwrap();
+        run(home, &["demo", "deploy"], "", false);
+    }
+    fs::write(&config, "path = '/'\ncommands = ['true']").unwrap();
+    run(home, &["demo", "deploy", "extra"], "", false);
+    fs::copy(&config, home.join("another.csd.toml")).unwrap();
+    run(home, &["deploy"], "1\n", false);
+    assert!(!home.join("calls").exists());
+}
+
+#[test]
+fn update_upgrades_an_ordinary_add_and_deploy_unlocks_once() {
+    let dir = fixture();
+    let home = dir.path();
+    run(home, &["add"], "me@dev.test\n initial password \n", true);
+    let legacy = fs::read(home.join(".ssh/lefine")).unwrap();
+    fs::write(home.join("calls"), "").unwrap();
+    let output = run(home, &["dev", "update", "--hashed=quantum"], "\n", true);
+    let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
+    let config = fs::read_to_string(home.join(".ssh/config")).unwrap();
+    assert_eq!(config.matches("Host dev").count(), 1);
+    assert!(config.contains("IdentityFile ~/.servers/keys/"));
+    assert!(!config.contains("lefine") && !config.contains(secret));
+    assert_eq!(legacy, fs::read(home.join(".ssh/lefine")).unwrap());
+    let install = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(install.contains(" dev ") && install.contains("authorized_keys"));
+    assert!(!install.contains(secret));
+    fs::write(
+        home.join("deploy-config.csd.toml"),
+        "path = '~'\ncommands = ['echo ok']",
+    )
+    .unwrap();
+    run(home, &["dev", "update", "--hashed=quantum"], "\n", false);
+    run(home, &["dev", "deploy"], "bad\n", false);
+    assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), install);
+    let out = run(home, &["deploy"], &format!("1\n{secret}\n"), true);
+    assert_eq!(out.matches("Post-quantum key:").count(), 1);
+    assert!(out.contains("ok\n"));
+    let public = fs::read_to_string(home.join("public")).unwrap();
+    assert!(install.contains(public.trim()));
+    assert_eq!(
+        fs::read_to_string(home.join(".ssh/config")).unwrap(),
+        config
+    );
+}
+
+#[test]
+fn update_preserves_manual_ssh_settings_and_rolls_back_failed_setup() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let before = "Host other\r\n    IdentityFile shared\r\nHost 193\r\nHostName demo.test\r\n  User tester\r\n  Port 2222\r\n  ProxyJump bridge\r\n";
+    let after = "Match host other\r\n  IdentityFile matched\r\nHost reject.test\r\n  User me\r\n";
+    let config = format!("{before}  IdentityFile shared\r\n\r\n  IdentityFile=extra\r\n{after}");
+    fs::write(&path, &config).unwrap();
+    run(home, &["193", "update", "--hashed=other"], "", false);
+    assert!(!home.join("calls").exists());
+    let out = run(
+        home,
+        &["reject.test", "update", "--hashed=quantum"],
+        "\n",
+        false,
+    );
+    assert!(!out.contains("Post-quantum key:"));
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    assert_eq!(fs::read_dir(home.join(".servers/keys")).unwrap().count(), 0);
+
+    let output = run(
+        home,
+        &["193", "update", "--hashed=quantum"],
+        " initial password \n",
+        true,
+    );
+    let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.starts_with(before) && updated.ends_with(after));
+    assert_eq!(updated.matches("IdentityFile").count(), 3);
+    assert!(updated.contains("IdentityFile ~/.servers/keys/"));
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains("sshpass -d 0 ssh") && calls.contains(" 193 "));
+    assert!(!calls.contains("initial password") && !updated.contains("initial password"));
+    run(home, &["193", "uptime"], secret, true);
+}
+
+#[test]
+fn update_accepts_an_alternate_login_file_only_for_the_same_destination() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let config = "Host demo\n  User me\n  HostName example.test\n  Port 2222";
+    fs::write(&path, config).unwrap();
+    fs::write(
+        home.join("mismatch"),
+        "Host demo\n  HostName elsewhere.test\n",
+    )
+    .unwrap();
+    fs::write(home.join("login file"), config).unwrap();
+    let args = &["demo", "update", "--hashed=quantum"];
+    run(home, args, "mismatch\n", false);
+    assert_eq!(fs::read_to_string(&path).unwrap(), config);
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(!calls.contains("authorized_keys"));
+    let output = run(home, args, "~/login file\n", true);
+    let secret = output.split_once("Post-quantum key: ").unwrap().1.trim();
+    assert!(fs::read_to_string(home.join("calls"))
+        .unwrap()
+        .contains("login file -n"));
+    let updated = fs::read_to_string(&path).unwrap();
+    assert!(updated.starts_with(config));
+    assert!(updated.contains("\n    IdentityFile ~/.servers/keys/"));
+    run(home, &["demo"], secret, true);
 }

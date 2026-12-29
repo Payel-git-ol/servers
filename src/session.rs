@@ -47,6 +47,8 @@ impl Session {
                 "-o",
                 "ControlPath=none",
                 "-o",
+                "PubkeyAuthentication=yes",
+                "-o",
                 "PreferredAuthentications=publickey",
             ]);
             #[cfg(any(not(target_os = "linux"), feature = "portable"))]

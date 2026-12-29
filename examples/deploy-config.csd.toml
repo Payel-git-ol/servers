@@ -1,0 +1,6 @@
+# Copy to the project root and adjust for your remote checkout.
+path = "workspaces/app"
+commands = [
+    "git pull --ff-only",
+    "./deploy.sh",
+]

@@ -1,7 +1,8 @@
-"""Verify real OpenSSH login and SCP in an isolated home. Requires asyncssh."""
+"""Verify protected setup, updates, deployment and SCP. Requires asyncssh."""
 import asyncio
 import pathlib
 import re
+import shlex
 import tempfile
 
 import asyncssh
@@ -41,6 +42,17 @@ async def verify(home):
             process.stdout.write("login-ok\n")
         elif process.command == "echo ok":
             process.stdout.write("ok\n")
+        elif process.command.startswith("sh -ec "):
+            # Only the authenticated test client has a key for this fixture.
+            shell = await asyncio.create_subprocess_exec(
+                *shlex.split(process.command), cwd=remote,
+                env={"HOME": str(remote), "PATH": "/usr/bin:/bin"},
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            out, err = await shell.communicate()
+            process.stdout.write(out.decode())
+            process.stderr.write(err.decode())
+            process.exit(shell.returncode)
+            return
         else:
             process.exit(1)
             return
@@ -99,6 +111,42 @@ exec /usr/bin/{program} -F "$HOME/.ssh/config" -o "UserKnownHostsFile=$HOME/know
         await run("demo", "get", "/hello", data=secret)
         assert (home / "hello").read_text() == "transfer\n"
         print("SCP upload and download round-tripped")
+
+        # An ordinary, manually configured login. The server retires this
+        # key during installation, so subsequent deploys must use the new one.
+        key.write_private_key(home / "old key")
+        (home / "old key").chmod(0o600)
+        allowed[:] = [key.convert_to_public()]
+        with (home / ".ssh/config").open("a") as config:
+            config.write(f"""Host legacy
+    HostName 127.0.0.1
+    User tester
+    Port {server.get_port()}
+    IdentityFile "{home}/old key"
+    IdentitiesOnly yes
+""")
+        assert "login-ok" in await run("legacy", "uptime")
+        out = await run("legacy", "update", "--hashed=quantum", data="\n")
+        secret = out.split("Post-quantum key: ")[1].strip() + "\n"
+        assert allowed != [key.convert_to_public()]
+        assert (home / "old key").is_file()
+        site = remote / "app's directory"
+        site.mkdir()
+        deploy = home / "release.csd.toml"
+        deploy.write_text("""path = "~/app's directory"
+commands = ["version=42", "echo $version > release", "cat release"]
+""")
+        count = len(connections)
+        await run("legacy", "deploy", data="wrong\n", ok=False)
+        assert len(connections) == count
+        assert "42\n" in await run("deploy", data="2\n" + secret)
+        assert (site / "release").read_text() == "42\n"
+        deploy.write_text(f"""path = "{site}"
+commands = ["false", "touch skipped"]
+""")
+        await run("legacy", "deploy", data=secret, ok=False)
+        assert not (site / "skipped").exists()
+        print("Updated an existing alias and verified deployment and failure over SSH")
 
 
 with tempfile.TemporaryDirectory() as tmp:

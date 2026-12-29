@@ -1,4 +1,7 @@
-use std::path::Path;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
 
 #[derive(Clone, Debug, Default)]
 pub struct Host {
@@ -11,8 +14,16 @@ pub struct Host {
 
 impl Host {
     pub fn endpoint(&self) -> String {
-        let user = if self.user.is_empty() { "?".to_string() } else { self.user.clone() };
-        let host = if self.hostname.is_empty() { "?".to_string() } else { self.hostname.clone() };
+        let user = if self.user.is_empty() {
+            "?".to_string()
+        } else {
+            self.user.clone()
+        };
+        let host = if self.hostname.is_empty() {
+            "?".to_string()
+        } else {
+            self.hostname.clone()
+        };
         format!("{}@{}", user, host)
     }
 }
@@ -29,59 +40,58 @@ pub fn valid_alias(alias: &str) -> bool {
         && !alias.contains(['#', '"', '\'', '\\', '/', '='])
 }
 
+// OpenSSH accepts both "Key value" and "Key = value".
+fn directive(line: &str) -> (&str, &str) {
+    let line = line.trim();
+    let Some((key, value)) = line.split_once([' ', '\t', '=']) else {
+        return (line, "");
+    };
+    let value = value.trim_start();
+    (key, value.strip_prefix('=').unwrap_or(value).trim_start())
+}
+
+fn aliases(value: &str) -> impl Iterator<Item = &str> {
+    value.split_whitespace().take_while(|s| !s.starts_with('#'))
+}
+
 pub fn parse(text: &str) -> Vec<Host> {
-    let mut hosts: Vec<Host> = Vec::new();
+    let mut hosts = Vec::new();
     let mut current: Option<Host> = None;
-
-    for raw in text.lines() {
-        let line = raw.trim_end_matches('\r');
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        let lower = trimmed.to_ascii_lowercase();
-
-        if lower.starts_with("host ") || lower.starts_with("host\t") {
+    for line in text.lines() {
+        let (key, value) = directive(line);
+        if key.eq_ignore_ascii_case("host") || key.eq_ignore_ascii_case("match") {
             if let Some(h) = current.take() {
-                if usable_alias(&h.alias) {
-                    hosts.push(h);
+                hosts.push(h);
+            }
+            if key.eq_ignore_ascii_case("host") {
+                if let Some(alias) = aliases(value).next().filter(|a| usable_alias(a)) {
+                    current = Some(Host {
+                        alias: alias.into(),
+                        ..Default::default()
+                    });
                 }
             }
-            let rest = trimmed[4..].trim();
-            let first = rest.split_whitespace().next().unwrap_or("").to_string();
-            current = Some(Host {
-                alias: first,
-                ..Default::default()
-            });
             continue;
         }
-
-        if let Some(h) = current.as_mut() {
-            let mut parts = trimmed.splitn(2, char::is_whitespace);
-            let key = parts.next().unwrap_or("").to_ascii_lowercase();
-            let value = parts.next().unwrap_or("").trim().to_string();
-            match key.as_str() {
-                "hostname" => h.hostname = value,
-                "user" => h.user = value,
-                "port" => h.port = value.parse().ok(),
-                "identityfile" => {
-                    // OpenSSH permits multiple identities. A later ordinary
-                    // identity must not silently turn off the unlock prompt.
-                    let value = value.trim_matches('"');
-                    if h.identity.is_none() || crate::quantum::protected(value) {
-                        h.identity = Some(value.to_string());
-                    }
+        let Some(h) = current.as_mut() else {
+            continue;
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "hostname" => h.hostname = value.into(),
+            "user" => h.user = value.into(),
+            "port" => h.port = value.parse().ok(),
+            "identityfile" => {
+                // A later ordinary identity must not turn off the unlock prompt.
+                let value = value.split(" #").next().unwrap().trim().trim_matches('"');
+                if h.identity.is_none() || crate::quantum::protected(value) {
+                    h.identity = Some(value.to_string());
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
 
-    if let Some(h) = current {
-        if usable_alias(&h.alias) {
-            hosts.push(h);
-        }
-    }
+    hosts.extend(current);
     hosts
 }
 
@@ -90,6 +100,108 @@ pub fn load(path: &Path) -> Vec<Host> {
         Ok(text) => parse(&text),
         Err(_) => Vec::new(),
     }
+}
+
+/// Stage the replacement next to the real config before contacting the server.
+/// Dropping it on a failed install leaves the original login available.
+pub struct IdentityUpdate {
+    path: PathBuf,
+    original: String,
+    staged: NamedTempFile,
+}
+
+impl IdentityUpdate {
+    pub fn prepare(path: &Path, alias: &str, identity: &str) -> Result<Self, String> {
+        let error = |e| format!("{}: {e}", path.display());
+        let path = fs::canonicalize(path).map_err(error)?;
+        let original = fs::read_to_string(&path).map_err(error)?;
+        let replacement = with_identity(&original, alias, identity)?;
+        let mut staged = NamedTempFile::new_in(path.parent().unwrap()).map_err(error)?;
+        staged.write_all(replacement.as_bytes()).map_err(error)?;
+        staged.as_file().sync_all().map_err(error)?;
+        Ok(Self {
+            path,
+            original,
+            staged,
+        })
+    }
+
+    pub fn commit(self) -> Result<(), String> {
+        let current =
+            fs::read_to_string(&self.path).map_err(|e| format!("{}: {e}", self.path.display()))?;
+        if current != self.original {
+            return Err("SSH config changed during update, leaving it untouched".into());
+        }
+        self.staged
+            .persist(&self.path)
+            .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        Ok(())
+    }
+}
+
+fn with_identity(text: &str, alias: &str, identity: &str) -> Result<String, String> {
+    let lines: Vec<_> = text.split_inclusive('\n').collect();
+    let mut matches = lines.iter().enumerate().filter_map(|(i, line)| {
+        let (key, value) = directive(line);
+        (key.eq_ignore_ascii_case("host")
+            && aliases(value).any(|name| name.eq_ignore_ascii_case(alias)))
+        .then_some(i)
+    });
+    let start = matches
+        .next()
+        .ok_or_else(|| format!("alias '{alias}' not found"))?;
+    if matches.next().is_some() {
+        return Err(format!("multiple Host blocks for '{alias}'"));
+    }
+    let end = (start + 1..lines.len())
+        .find(|&i| {
+            let (key, _) = directive(lines[i]);
+            key.eq_ignore_ascii_case("host") || key.eq_ignore_ascii_case("match")
+        })
+        .unwrap_or(lines.len());
+
+    let sep = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = lines[..start].concat();
+    let (_, names) = directive(lines[start]);
+    let others: Vec<_> = aliases(names)
+        .filter(|name| !name.eq_ignore_ascii_case(alias))
+        .collect();
+    if !others.is_empty() {
+        out.push_str(&format!("Host {alias}{sep}"));
+    } else {
+        out.push_str(lines[start]);
+        if !out.ends_with('\n') {
+            out.push_str(sep);
+        }
+    }
+    let mut replaced = false;
+    for line in &lines[start + 1..end] {
+        let (key, _) = directive(line);
+        if key.eq_ignore_ascii_case("identityfile") {
+            if !replaced {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                out.push_str(&format!("{indent}IdentityFile {identity}{sep}"));
+                replaced = true;
+            }
+        } else {
+            out.push_str(line);
+        }
+    }
+    if !replaced {
+        if !out.ends_with('\n') {
+            out.push_str(sep);
+        }
+        out.push_str(&format!("    IdentityFile {identity}{sep}"));
+    }
+    if !others.is_empty() {
+        // Keep other aliases' options and exclude this host from shared patterns.
+        let comment = names.find('#').map(|i| &names[i..]).unwrap_or("");
+        out.push_str(format!("Host {} !{alias} {comment}", others.join(" ")).trim_end());
+        out.push_str(sep);
+        out.extend(lines[start + 1..end].iter().copied());
+    }
+    out.extend(lines[end..].iter().copied());
+    Ok(out)
 }
 
 struct Lines {
@@ -117,13 +229,8 @@ fn write_lines(path: &Path, lines: &Lines) -> Result<(), String> {
 }
 
 fn is_host_line(line: &str, alias: &str) -> bool {
-    let t = line.trim();
-    let lower = t.to_ascii_lowercase();
-    if !(lower.starts_with("host ") || lower.starts_with("host\t")) {
-        return false;
-    }
-    let rest = t[4..].trim();
-    rest.split_whitespace().any(|a| a == alias)
+    let (key, value) = directive(line);
+    key.eq_ignore_ascii_case("host") && aliases(value).any(|a| a == alias)
 }
 
 pub fn remove_host(path: &Path, alias: &str) -> Result<(), String> {
@@ -191,7 +298,6 @@ pub fn add_host(
     identity: Option<&str>,
     port: Option<u16>,
 ) -> Result<(), String> {
-    use std::io::Write;
     let mut block = String::new();
     block.push('\n');
     block.push_str(&format!("Host {}\n", alias));
@@ -235,6 +341,33 @@ mod tests {
         assert_eq!(hosts[0].user, "lion");
         assert_eq!(hosts[1].alias, "193");
         assert_eq!(hosts[1].user, "root");
+    }
+
+    #[test]
+    fn an_update_isolates_a_shared_host_and_leaves_match_rules_untouched() {
+        let original = "Host = demo other *-test # group\n  Port 2200\n  IdentityFile shared\nMatch all\n  IdentityFile global\n";
+        let updated = with_identity(original, "demo", "new").unwrap();
+        assert_eq!(
+            updated,
+            "Host demo\n  Port 2200\n  IdentityFile new\nHost other *-test !demo # group\n  Port 2200\n  IdentityFile shared\nMatch all\n  IdentityFile global\n"
+        );
+        let hosts = parse(&updated);
+        assert_eq!(hosts[0].identity.as_deref(), Some("new"));
+        assert_eq!(hosts[1].identity.as_deref(), Some("shared"));
+        assert!(with_identity("Host demo\nHost Demo\n", "demo", "new").is_err());
+    }
+
+    #[test]
+    fn concurrent_edits_survive_an_identity_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config");
+        fs::write(&path, SAMPLE).unwrap();
+        let update = IdentityUpdate::prepare(&path, "193", "new").unwrap();
+        let edited = format!("{SAMPLE}\nHost added\n");
+        fs::write(&path, &edited).unwrap();
+        assert!(update.commit().is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), edited);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

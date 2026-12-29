@@ -115,6 +115,7 @@ fn alias_command(host: &sshconfig::Host, rest: &[String]) -> Result<(), String> 
     let alias = &host.alias;
     let action = rest.first().map(String::as_str);
     match action {
+        Some("update") => return add::update(&util::ssh_config_path(), host, &rest[1..]),
         Some("deploy") => {
             if rest.len() != 1 {
                 return Err("usage: servers [<alias>] deploy".into());
@@ -817,6 +818,7 @@ fn help() {
     println!("  servers list                         list configured servers");
     println!("  servers add                          install a key with a password or SSH config/key path");
     println!("  servers add --hashed=quantum         protect a new SSH key with ML-KEM and AES-256-GCM");
+    println!("  servers <alias> update --hashed=quantum  protect an existing server with a new key");
     println!("  servers remove <alias>               drop it from ~/.ssh/config");
     println!("  servers rename <old> <new>           rename an alias");
     println!("  servers edit                         open ~/.ssh/config in your editor");

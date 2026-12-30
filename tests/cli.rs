@@ -69,6 +69,17 @@ fn run(home: &Path, args: &[&str], input: &str, success: bool) -> String {
 }
 
 fn run_from(home: &Path, cwd: &Path, args: &[&str], input: &str, success: bool) -> String {
+    let out = run_cli(home, cwd, args, input);
+    assert_eq!(
+        out.status.success(),
+        success,
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn run_cli(home: &Path, cwd: &Path, args: &[&str], input: &str) -> std::process::Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_servers"))
         .args(args)
         .current_dir(cwd)
@@ -93,14 +104,84 @@ fn run_from(home: &Path, cwd: &Path, args: &[&str], input: &str, success: bool) 
         .unwrap()
         .write_all(input.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn reconnects_to_the_same_host_after_an_ssh_reset() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host other\nHost 116\n").unwrap();
+    fs::write(
+        home.join("bin/ssh"),
+        r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+if [ ! -f "$HOME/dropped" ]; then
+    touch "$HOME/dropped"
+    echo 'client_loop: send disconnect: Connection reset' >&2
+    exit 255
+fi
+"#,
+    )
+    .unwrap();
+
+    for (args, input) in [(&["116"][..], ""), (&[], "2\n")] {
+        fs::write(home.join("calls"), "").unwrap();
+        let out = run_cli(home, home, args, input);
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(out.status.success(), "{err}");
+        assert!(err.contains("Connection reset") && err.contains("reconnecting"));
+        assert!(!err.contains("error:"));
+        assert_eq!(
+            fs::read_to_string(home.join("calls")).unwrap(),
+            "116\n116\n"
+        );
+        fs::remove_file(home.join("dropped")).unwrap();
+    }
+
+    // A remote command could already have run when the connection broke.
+    fs::write(home.join("calls"), "").unwrap();
+    run(home, &["116", "uptime"], "", false);
     assert_eq!(
-        out.status.success(),
-        success,
-        "{args:?}: {}",
-        String::from_utf8_lossy(&out.stderr)
+        fs::read_to_string(home.join("calls")).unwrap(),
+        "-t 116 uptime\n"
     );
-    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn login_retries_are_bounded_and_only_for_ssh_exit_255() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    let calls = home.join("calls");
+    for (code, attempts) in [(0, 1), (42, 1), (255, 4)] {
+        fs::write(&calls, "").unwrap();
+        fs::write(
+            home.join("bin/ssh"),
+            format!(
+                r#"#!/bin/sh
+echo "$*" >> "$HOME/calls"
+# Fail the test promptly if the CLI ever retries indefinitely.
+if [ "$(wc -l < "$HOME/calls")" -gt {attempts} ]; then exit 0; fi
+exit {code}
+"#
+            ),
+        )
+        .unwrap();
+        let out = run_cli(home, home, &["demo"], "");
+        assert_eq!(out.status.success(), code == 0);
+        assert_eq!(
+            fs::read_to_string(&calls).unwrap(),
+            "demo\n".repeat(attempts)
+        );
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(err.matches("reconnecting").count(), attempts - 1);
+        if code != 0 {
+            assert!(err.contains("error: ssh demo exited") && err.contains(&code.to_string()));
+        }
+    }
 }
 
 #[test]

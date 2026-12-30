@@ -151,6 +151,20 @@ configured servers:
   lion               lion@164.5.250.41
 ```
 
+#### Reconnecting after a dropped login
+
+If OpenSSH exits with code 255 (for example, after a connection reset),
+`servers 193` and the host picker reconnect to the same alias after 1, 2 and
+4 seconds, up to three retries per invocation. Press **Ctrl+C** during the
+delay to stop. OpenSSH can also return 255 for login or configuration
+errors. Its messages stay visible, and `SERVERS_TRACE=1` shows the exit
+status of each attempt.
+
+A reconnect opens a fresh shell. Use `tmux` or `screen` on the server to
+keep work running across disconnects. Protected aliases unlock once.
+Logging out normally ends the session. Explicit commands such as
+`servers 193 "docker ps"`, transfers and deployments are never replayed.
+
 ### 2. Password: type it once, not every time
 
 ```console
@@ -663,7 +677,7 @@ servers rename <old> <new>               rename an alias
 servers edit                             open ~/.ssh/config in your editor
 servers test                             check every server
 
-servers <alias>                          connect
+servers <alias>                          connect and retry dropped SSH logins
 servers <alias> "<cmd>"                  run a command there
 servers init                             create deploy.csd.toml and AGENTS_SERVERS.md
 servers deploy                           deploy the project (pick a server)

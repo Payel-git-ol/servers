@@ -180,16 +180,38 @@ fn parse_dest(rest: &[String], from: usize) -> Option<String> {
 }
 
 fn ssh_connect(session: &Session) -> Result<(), String> {
+    // Only retry logins. Replaying a remote command could run it twice.
+    // OpenSSH also uses 255 for persistent errors, so bound the retries.
+    const DELAYS: [u64; 3] = [1, 2, 4];
     let alias = session.alias.as_str();
     println!("{}", info(&format!("connecting to {} ...", alias)));
-    let status = session.command("ssh")
-        .arg(alias)
-        .status()
-        .map_err(|e| format!("ssh: {e}"))?;
-    if !status.success() {
-        return Err(format!("ssh {} exited with {}", alias, status));
+    let mut ssh = session.command("ssh");
+    ssh.arg(alias);
+    let trace = std::env::var("SERVERS_TRACE").as_deref() == Ok("1");
+    let mut retries = 0;
+    loop {
+        let status = ssh.status().map_err(|e| format!("ssh: {e}"))?;
+        if trace {
+            eprintln!(
+                "trace: ssh {alias} attempt {} ended with {status}",
+                retries + 1
+            );
+        }
+        if status.success() {
+            return Ok(());
+        }
+        if status.code() != Some(255) || retries == DELAYS.len() {
+            return Err(format!("ssh {alias} exited with {status}"));
+        }
+        let delay = DELAYS[retries];
+        retries += 1;
+        eprintln!(
+            "{} ssh {alias} exited with 255, reconnecting in {delay}s ({retries}/{}, Ctrl+C to stop)",
+            warn("!"),
+            DELAYS.len()
+        );
+        std::thread::sleep(Duration::from_secs(delay));
     }
-    Ok(())
 }
 
 fn ssh_run(session: &Session, command: &str) -> Result<(), String> {
@@ -828,7 +850,7 @@ fn help() {
     println!("  servers rename <old> <new>           rename an alias");
     println!("  servers edit                         open ~/.ssh/config in your editor");
     println!("  servers test                         check every server");
-    println!("  servers <alias>                      connect");
+    println!("  servers <alias>                      connect and retry dropped SSH logins");
     println!("  servers <alias> \"<cmd>\"              run a command there");
     println!("  servers init                         create deploy.csd.toml and AGENTS_SERVERS.md");
     println!("  servers deploy                       pick a server for *.csd.toml or *.csd.nix");

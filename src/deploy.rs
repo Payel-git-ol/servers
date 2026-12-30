@@ -103,20 +103,50 @@ fn validate(value: &str, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+enum Language {
+    Bash,
+    Nix,
+}
+
+fn language(path: &Path) -> Option<Language> {
+    match path.extension()?.to_str()? {
+        "sh" | "bash" => Some(Language::Bash),
+        "nix" => Some(Language::Nix),
+        _ => None,
+    }
+}
+
 fn read_script(dir: &Path, file: &str) -> Result<String, String> {
     validate(file, "file path")?;
     let path = dir.join(file).canonicalize().map_err(|e| e.to_string())?;
     if !path.starts_with(dir) || !path.is_file() {
         return Err("expected a regular file inside the config directory".into());
     }
-    match Path::new(file).extension().and_then(|ext| ext.to_str()) {
-        Some("sh" | "bash") => fs::read_to_string(path).map_err(|e| e.to_string()),
-        Some("nix") => evaluate(dir, Nix::File(&path)),
-        _ => Err("expected a .sh, .bash or .nix file".into()),
+    match language(Path::new(file)) {
+        Some(Language::Bash) => fs::read_to_string(path).map_err(|e| e.to_string()),
+        Some(Language::Nix) => evaluate(dir, Nix::File(&path)),
+        None => Err("expected a .sh, .bash or .nix file".into()),
     }
 }
 
 impl Step {
+    fn resolve(self, dir: &Path) -> Self {
+        // Match the entire string. Keep remote-only commands like ./deploy.sh
+        // working, but send even broken local symlinks through file validation.
+        let Self::Shell(command) = self else {
+            return self;
+        };
+        let path = Path::new(&command);
+        if path.is_relative()
+            && language(path).is_some()
+            && dir.join(path).symlink_metadata().is_ok()
+        {
+            Self::File { file: command }
+        } else {
+            Self::Shell(command)
+        }
+    }
+
     fn render(self, dir: &Path) -> Result<String, String> {
         let body = match self {
             Step::Shell(command) => {
@@ -176,6 +206,7 @@ impl Deployment {
             if i > 0 {
                 script.push_str("\n[ \"$?\" -eq 0 ] || exit 1\n");
             }
+            let step = step.resolve(&dir);
             stream |= !matches!(step, Step::Shell(_));
             script.push_str(
                 &step

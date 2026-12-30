@@ -396,7 +396,7 @@ fn deploy_streams_local_bash_files_from_the_config_directory() {
 commands = [
     "export version=42",
     { file = "build's $(touch unexpected).bash" },
-    { file = "publish.sh" },
+    "./publish.sh",
     "cat result",
 ]"#,
     )
@@ -435,6 +435,57 @@ commands = [
     run_from(home, &sub, &["demo", "deploy"], "", false);
     assert!(!home.join("site/unexpected").exists());
     assert!(!home.join("site/result").exists());
+}
+
+#[test]
+fn deploy_accepts_a_toml_list_of_script_paths_and_preserves_remote_commands() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    let repo = home.join("project");
+    let scripts = repo.join("scripts");
+    fs::create_dir_all(&scripts).unwrap();
+    fs::create_dir(repo.join(".git")).unwrap();
+    let site = home.join("site");
+    fs::create_dir(&site).unwrap();
+    let config = repo.join("release.csd.toml");
+    fs::write(
+        &config,
+        r#"path = "site"
+commands = ["scripts/check.sh", "./scripts/publish page.nix", "verify.bash"]"#,
+    )
+    .unwrap();
+    fs::write(scripts.join("check.sh"), "echo checked > result").unwrap();
+    fs::write(
+        scripts.join("publish page.nix"),
+        r#""echo published >> result""#,
+    )
+    .unwrap();
+    fs::write(repo.join("verify.bash"), "[[ -s result ]]\ncat result").unwrap();
+    let nix = home.join("bin/nix-instantiate");
+    fs::write(&nix, "#!/bin/sh\nfor last do :; done\ncat \"$last\"\n").unwrap();
+    fs::set_permissions(nix, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let out = run_from(home, &scripts, &["demo", "deploy"], "", true);
+    assert!(out.contains("checked\npublished\n"));
+
+    // A command with arguments and a remote-only path still run on the server.
+    let remote = site.join("deploy.sh");
+    fs::write(&remote, "#!/bin/sh\necho remote\n").unwrap();
+    fs::set_permissions(&remote, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(
+        &config,
+        "path = 'site'\ncommands = ['bash ./deploy.sh', './deploy.sh']",
+    )
+    .unwrap();
+    let out = run_from(home, &scripts, &["demo", "deploy"], "", true);
+    assert!(out.contains("remote\nremote\n"));
+
+    // A local match takes precedence only for the standalone path.
+    fs::write(repo.join("deploy.sh"), "echo local").unwrap();
+    let out = run_from(home, &scripts, &["demo", "deploy"], "", true);
+    assert!(out.contains("remote\nlocal\n"));
 }
 
 #[test]
@@ -500,6 +551,7 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
     let outside = tempfile::tempdir().unwrap();
     fs::write(outside.path().join("outside.sh"), "true").unwrap();
     std::os::unix::fs::symlink(outside.path().join("outside.sh"), home.join("link.sh")).unwrap();
+    std::os::unix::fs::symlink("missing.sh", home.join("broken.sh")).unwrap();
     run(home, &["demo", "deploy"], "", false);
     let config = home.join("deploy-config.csd.toml");
     for data in [
@@ -515,6 +567,9 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
         "path = '~'\ncommands = [{file = 'invalid.sh'}]",
         "path = '~'\ncommands = [{file = 'unknown.txt'}]",
         "path = '~'\ncommands = [{file = 'link.sh'}]",
+        "path = '~'\ncommands = ['empty.sh']",
+        "path = '~'\ncommands = ['./link.sh']",
+        "path = '~'\ncommands = ['broken.sh']",
         "path = '~'\ncommands = [{file = 'valid.sh', nix = 'bad'}]",
         "path = '~'\ncommands = [{file = 'valid.sh', server = 'other'}]",
         "path = '~'\ncommands = [{nix = ' '}]",

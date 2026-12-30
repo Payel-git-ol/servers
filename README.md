@@ -369,20 +369,30 @@ so that **the same command reattaches to the same session**.
 ## Deploy a project
 
 Put a file ending in `.csd.toml` in your project. Set `path` to the working
-directory on the server and list your local scripts in `commands`, in the
-order they should run. You can copy [this example](examples/deploy-files)
-into your project and adjust [release.csd.toml](examples/deploy-files/release.csd.toml).
+directory on the server and `commands` to the path of **one local deployment
+file**. Choose either Bash or Nix.
+
+**[Bash example](examples/deploy-files/bash)** — put `deploy.sh` next to
+`release.csd.toml`. This works without Nix.
 
 ```toml
 path = "workspaces/app"
-commands = ["check.sh", "publish.nix"]
+commands = "deploy.sh"
 ```
 
-[check.sh](examples/deploy-files/check.sh) checks that the server already
-has a nonempty `~/workspaces/app/dist/index.html`. Then
-[publish.nix](examples/deploy-files/publish.nix) generates the Bash script
-that publishes the page to `public/index.html` and verifies the copy.
-Neither script needs an executable bit or a copy on the server.
+**[Nix example](examples/deploy-files/nix)** — use `deploy.nix` as the only
+deployment file. Nix evaluates it locally to produce a Bash script.
+
+```toml
+path = "workspaces/app"
+commands = "deploy.nix"
+```
+
+Each example independently checks the server's existing
+`~/workspaces/app/dist/index.html`, publishes it to `public/index.html`
+and verifies the copy. The script runs on the server without a separate
+upload or executable bit. If the file is missing, `servers` exits before
+opening SSH.
 
 Choose the destination at the terminal. The project file contains no server
 name or credentials.
@@ -411,37 +421,38 @@ remote user's home. Absolute paths work too. A failed directory change
 or step stops the deployment and returns an error. Output streams to the
 terminal. A protected alias prompts once for its secret.
 
-### How command paths work
+Local paths such as `"scripts/deploy.bash"` are relative to the config,
+even when you run `servers deploy` from a subdirectory. Use a UTF-8
+`.sh`, `.bash` or `.nix` file inside the config directory or a subdirectory.
 
-- A string such as `"scripts/check.sh"` or `"./publish.nix"` selects a local
-  file when the **whole string** matches a relative path next to the config
-  or inside a subdirectory. Paths stay relative to the config even when you
-  run `servers deploy` from a subdirectory. Script files must be UTF-8.
-- If there is no matching local script, the string runs as a remote shell
-  command. Use `{ file = "scripts/check.sh" }` to require a local file and
-  fail before SSH if it is missing. To always run the server's copy, use
-  [a command like `"bash ./deploy.sh"`](examples/deploy-config.csd.toml).
-- `.sh` and `.bash` files run under Bash on the server. A `.nix` file or an
-  inline `nix` expression produces a Bash script as a Nix string.
+### Optional command list
 
-You can mix file paths, remote commands and inline Nix in the same list.
+You can also use `commands = ["deploy.sh"]` or `commands = ["deploy.nix"]`.
+For multiple steps, list file paths, remote shell commands and inline Nix
+expressions in the order they should run.
 
 ```toml
 path = "workspaces/app"
 commands = [
     "echo 'Starting deployment'",
-    { file = "check.sh" },
-    "publish.nix",
+    "deploy.nix",
     { nix = 'let site = "public"; in "test -s ${site}/index.html"' },
 ]
 ```
 
-Here is `publish.nix` from the example.
+In a list, a whole string matching a local script path selects that file.
+Otherwise the string runs as a remote shell command. Use
+`{ file = "deploy.sh" }` to fail before SSH if a required script is
+missing. To run the server's copy, use
+[a command like `"bash ./deploy.sh"`](examples/deploy-config.csd.toml).
+
+Here is [deploy.nix](examples/deploy-files/nix/deploy.nix) from the Nix example.
 
 ```nix
 let
   site = "public";
 in ''
+  test -s dist/index.html
   mkdir -p ${site}
   cp dist/index.html ${site}/index.html
   test -s ${site}/index.html
@@ -452,7 +463,7 @@ in ''
 ### Write the whole config in Nix
 
 A [`release.csd.nix`](examples/deploy-nix/release.csd.nix) file evaluates
-to an attribute set with the same fields and step types. For example,
+to an attribute set with the same `path` and `commands` fields. For example,
 the following deploys a page using only remote shell commands.
 
 ```nix

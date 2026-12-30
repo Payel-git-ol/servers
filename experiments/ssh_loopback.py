@@ -164,29 +164,34 @@ commands = ["false", "touch skipped"]
         assert not (site / "skipped").exists()
         print("Updated an existing alias and verified deployment and failure over SSH")
 
-        if nix := shutil.which("nix-instantiate"):
-            (home / "nix-instantiate").symlink_to(nix)
-            # A background login normally discards stdin. Deployment must
-            # still deliver the script and wait for the remote exit status.
-            config = home / ".ssh/config"
-            original = config.read_text()
-            config.write_text(original.replace("Host legacy\n", """Host legacy
+        # A background login normally discards stdin. Deployment must
+        # still deliver the script and wait for the remote exit status.
+        config = home / ".ssh/config"
+        original = config.read_text()
+        config.write_text(original.replace("Host legacy\n", """Host legacy
     IgnoreUnknown StdinNull,ForkAfterAuthentication,ExampleOption
     ExampleOption yes
     StdinNull yes
     ForkAfterAuthentication yes
 """))
-            app = remote / "workspaces/app"
-            (app / "dist").mkdir(parents=True)
-            for name in ("deploy-files", "deploy-nix"):
-                project = pathlib.Path("examples", name).resolve()
-                (app / "dist/index.html").write_text(name)
-                out = await run("legacy", "deploy", data=secret, cwd=project)
-                assert "Published public/index.html" in out
-                assert (app / "public/index.html").read_text() == name
-                (app / "dist/index.html").unlink()
-                await run("legacy", "deploy", data=secret, cwd=project, ok=False)
-                print(f"Deployed examples/{name} with Nix and OpenSSH")
+        app = remote / "workspaces/app"
+        (app / "dist").mkdir(parents=True)
+
+        async def verify_example(name):
+            project = pathlib.Path("examples", name).resolve()
+            (app / "dist/index.html").write_text(name)
+            out = await run("legacy", "deploy", data=secret, cwd=project)
+            assert "Published public/index.html" in out
+            assert (app / "public/index.html").read_text() == name
+            (app / "dist/index.html").unlink()
+            await run("legacy", "deploy", data=secret, cwd=project, ok=False)
+            print(f"Deployed examples/{name} with OpenSSH")
+
+        await verify_example("deploy-files/bash")
+        if nix := shutil.which("nix-instantiate"):
+            (home / "nix-instantiate").symlink_to(nix)
+            await verify_example("deploy-files/nix")
+            await verify_example("deploy-nix")
             deploy.write_text("""path = "workspaces/app"
 commands = [
     { nix = 'let site = "public"; in "cat ${site}/index.html"' },
@@ -194,7 +199,7 @@ commands = [
 """)
             assert "deploy-nix" in await run("legacy", "deploy", data=secret)
             print("Verified the published page with inline Nix in TOML")
-            config.write_text(original)
+        config.write_text(original)
 
         # A password-only client configuration must allow the new public key
         # after the upgrade, even when the old password no longer works.

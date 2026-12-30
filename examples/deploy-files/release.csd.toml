@@ -1,3 +1,0 @@
-# Publish a prebuilt page in an existing remote workspace.
-path = "workspaces/app"
-commands = ["check.sh", "publish.nix"]

@@ -1,9 +1,13 @@
-"""Verify protected setup, updates, deployment and SCP. Requires asyncssh."""
+"""Verify protected setup, updates, deployment and SCP. Requires asyncssh.
+
+Install nix-instantiate to also deploy the Nix examples.
+"""
 import asyncio
 import pathlib
 import re
 import secrets
 import shlex
+import shutil
 import tempfile
 
 import asyncssh
@@ -50,13 +54,15 @@ async def verify(home):
             process.stdout.write("login-ok\n")
         elif process.command == "echo ok":
             process.stdout.write("ok\n")
-        elif process.command.startswith("sh -ec "):
+        elif process.command.startswith("sh -ec ") or process.command == "sh -es":
             # Only the authenticated test client has a key for this fixture.
+            script = await process.stdin.read() if process.command == "sh -es" else ""
             shell = await asyncio.create_subprocess_exec(
                 *shlex.split(process.command), cwd=remote,
                 env={"HOME": str(remote), "PATH": "/usr/bin:/bin"},
+                stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-            out, err = await shell.communicate()
+            out, err = await shell.communicate(script.encode())
             process.stdout.write(out.decode())
             process.stderr.write(err.decode())
             process.exit(shell.returncode)
@@ -66,12 +72,12 @@ async def verify(home):
             return
         process.exit(0)
 
-    async def run(*args, data="", ok=True):
+    async def run(*args, data="", ok=True, cwd=home):
         env = {"PATH": f"{home}:/usr/bin:/bin", "HOME": str(home), "NO_COLOR": "1"}
         if password is not None:
             env.update(SSH_ASKPASS=str(home / "askpass"), SSH_ASKPASS_REQUIRE="force")
         proc = await asyncio.create_subprocess_exec(
-            BINARY, *args, cwd=home, env=env,
+            BINARY, *args, cwd=cwd, env=env,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE)
         out, err = await proc.communicate(data.encode())
@@ -102,7 +108,7 @@ exec /usr/bin/{program} -F "$HOME/.ssh/config" -o "UserKnownHostsFile=$HOME/know
     UserKnownHostsFile {home}/known_hosts
     IdentitiesOnly yes
 """)
-        out = await run("add", "--hashed=quantum", data="tester@demo\nbootstrap\n")
+        out = await run("add", "--hashed=quantum", data="tester@demo\nC\nbootstrap\n")
         secret = out.split("Post-quantum key: ")[1].strip() + "\n"
         (home / "initial").unlink()
         (home / "bootstrap").unlink()
@@ -157,6 +163,18 @@ commands = ["false", "touch skipped"]
         await run("legacy", "deploy", data=secret, ok=False)
         assert not (site / "skipped").exists()
         print("Updated an existing alias and verified deployment and failure over SSH")
+
+        if nix := shutil.which("nix-instantiate"):
+            (home / "nix-instantiate").symlink_to(nix)
+            app = remote / "workspaces/app"
+            (app / "dist").mkdir(parents=True)
+            for name in ("deploy-files", "deploy-nix"):
+                project = pathlib.Path("examples", name).resolve()
+                (app / "dist/index.html").write_text(name)
+                out = await run("legacy", "deploy", data=secret, cwd=project)
+                assert "Published public/index.html" in out
+                assert (app / "public/index.html").read_text() == name
+                print(f"Deployed examples/{name} with Nix and OpenSSH")
 
         # A password-only client configuration must allow the new public key
         # after the upgrade, even when the old password no longer works.

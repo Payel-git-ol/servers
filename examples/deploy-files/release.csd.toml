@@ -1,0 +1,7 @@
+# Publish a prebuilt page in an existing remote workspace.
+path = "workspaces/app"
+commands = [
+    { file = "check.sh" },
+    { file = "publish.nix" },
+    { nix = 'let site = "public"; in "test -s ${site}/index.html"' },
+]

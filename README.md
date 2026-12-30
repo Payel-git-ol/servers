@@ -16,7 +16,7 @@ session that dies when the network blinks.
 servers                        # pick a server and connect
 servers lion                   # connect
 servers lion "docker ps"       # run one command there
-servers deploy                 # pick a host for this project's *.csd.toml
+servers deploy                 # pick a host for *.csd.toml or *.csd.nix
 servers lion deploy            # deploy directly to lion
 servers lion opencode          # opencode in ~ on lion
 servers lion opencode "workspaces/pay3flow"
@@ -87,6 +87,8 @@ LTO, one codegen unit, `panic = "abort"`, symbols stripped. Tests are
 Runtime requirements:
 
 - `ssh` and `scp` on your machine (Windows 10+ ships OpenSSH)
+- [deployments](#deploy-a-project) that use Nix need `nix-instantiate` on your
+  machine. Bash script steps need `bash` and `/dev/fd` on the server
 - `sshpass` is optional for a password-based setup. Without it, OpenSSH asks
   `servers` for the password through `SSH_ASKPASS` (needs
   `SSH_ASKPASS_REQUIRE=force`, available in Windows OpenSSH and OpenSSH 8.4+)
@@ -366,8 +368,10 @@ so that **the same command reattaches to the same session**.
 
 ## Deploy a project
 
-Put one [`deploy-config.csd.toml`](examples/deploy-config.csd.toml) in your
-project. Any filename ending in `.csd.toml` works. Both fields are required.
+Put one deployment config in your project. Use a filename ending in
+`.csd.toml` or `.csd.nix`. Both formats require a remote `path` and an ordered
+list of `commands`. Here is a [TOML example](examples/deploy-config.csd.toml)
+for a checkout that already has a deployment script on the server.
 
 ```toml
 path = "workspaces/app"
@@ -396,14 +400,80 @@ up to the checkout root and uses the nearest directory with a matching file.
 Outside Git, run from the directory containing the file. Missing, ambiguous
 or invalid files stop deployment before SSH starts.
 
-**Review the commands before deploying a project.** They run with your
-selected account's permissions in one remote `sh -e` session. The directory
-must already exist. Relative paths and `~/` start in the remote user's home,
-and absolute paths work too. The example assumes an existing checkout with
-a deployment script. Only the commands run remotely, with their output
-streamed to your terminal. Use `servers send` for separate file uploads.
-A failed directory change or command stops the deployment and returns an
-error. A protected alias prompts once for its secret.
+**Review the config and referenced files before deploying a project.**
+String commands share one remote `sh -e` session under the selected account.
+The directory must already exist. Relative paths and `~/` start in the
+remote user's home. Absolute paths work too. A failed directory change
+or step stops the deployment and returns an error. Output streams to the
+terminal. A protected alias prompts once for its secret.
+
+### Deploy with local Bash and Nix files
+
+Use `file` to run a script stored next to the config. For example, copy
+[these three files](examples/deploy-files) to your project. Running
+`servers lion deploy` checks the server's existing
+`~/workspaces/app/dist/index.html`, publishes it to `public/index.html`
+and verifies the copy.
+
+```toml
+path = "workspaces/app"
+commands = [
+    { file = "check.sh" },
+    { file = "publish.nix" },
+    { nix = 'let site = "public"; in "test -s ${site}/index.html"' },
+]
+```
+
+- `file` names a local UTF-8 file relative to the config directory. The
+  file must be inside that directory or a subdirectory. Use a quoted
+  string for the filename in either config format.
+- [`check.sh`](examples/deploy-files/check.sh) runs under Bash on the server.
+  Both `.sh` and `.bash` work without an executable bit. A plain string
+  such as `"./deploy.sh"` still refers to a command on the server.
+- [`publish.nix`](examples/deploy-files/publish.nix) and the inline `nix`
+  expression each produce a Bash script as a Nix string. You can use
+  either form by itself, or mix them with shell commands in any order.
+
+```nix
+let
+  site = "public";
+in ''
+  mkdir -p ${site}
+  cp dist/index.html ${site}/index.html
+  echo "Published ${site}/index.html"
+''
+```
+
+### Write the whole config in Nix
+
+A [`release.csd.nix`](examples/deploy-nix/release.csd.nix) file evaluates
+to an attribute set with the same fields and step types. For example,
+the following deploys a page using only remote shell commands.
+
+```nix
+let
+  site = "public";
+in {
+  path = "workspaces/app";
+  commands = [
+    "test -s dist/index.html"
+    "mkdir -p ${site}"
+    "cp dist/index.html ${site}/index.html"
+    "echo 'Published ${site}/index.html'"
+  ];
+}
+```
+
+Nix runs **locally before SSH** with `nix-instantiate` in restricted
+evaluation mode. Imports can use files under the config directory.
+Generating the commands requires no Nix installation on the server.
+To build a derivation on a server that has Nix and a checkout, include a
+remote command such as `"nix-build ./default.nix"`.
+
+A deployment using Nix or local files streams the steps over SSH, so
+steps run non-interactively. Each Bash script runs in a separate
+`bash -e` process and inherits exported variables and the current remote
+directory. Use `servers send` for other files.
 
 ---
 
@@ -555,7 +625,7 @@ servers test                             check every server
 servers <alias>                          connect
 servers <alias> "<cmd>"                  run a command there
 servers deploy                           deploy the project (pick a server)
-servers <alias> deploy                   run the project's *.csd.toml on this server
+servers <alias> deploy                   deploy from *.csd.toml or *.csd.nix on this server
 servers send <path> [in <dest>]          upload (pick a server)
 servers <alias> send <path> [in <dest>]  upload
 servers get <path> [in <dest>]           download (pick a server)

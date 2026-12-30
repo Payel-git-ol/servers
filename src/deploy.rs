@@ -10,7 +10,14 @@ use std::process::{Command, Stdio};
 #[serde(deny_unknown_fields)]
 struct Config {
     path: String,
-    commands: Vec<Step>,
+    commands: Commands,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Commands {
+    File(String),
+    List(Vec<Step>),
 }
 
 #[derive(Deserialize)]
@@ -186,8 +193,14 @@ impl Deployment {
             toml::from_str(&text).map_err(|e| e.to_string())?
         };
         validate(&config.path, "path")?;
-        if config.commands.is_empty() {
-            return Err("expected a non-empty list of commands".into());
+        // A single path explicitly names the deployment file. Only lists
+        // also accept remote shell commands for compatibility.
+        let commands = match config.commands {
+            Commands::File(file) => vec![Step::File { file }],
+            Commands::List(steps) => steps,
+        };
+        if commands.is_empty() {
+            return Err("expected a script path or a non-empty list of commands".into());
         }
         // Expand home on the remote. Keep quotes, spaces and shell
         // metacharacters in the path literal.
@@ -201,7 +214,7 @@ impl Deployment {
         };
         let mut stream = is_nix;
         let mut script = format!("cd {remote}\n");
-        for (i, step) in config.commands.into_iter().enumerate() {
+        for (i, step) in commands.into_iter().enumerate() {
             // sh -e alone allows the next step after a failed "build && test".
             if i > 0 {
                 script.push_str("\n[ \"$?\" -eq 0 ] || exit 1\n");

@@ -437,6 +437,36 @@ commands = [
     assert!(!home.join("site/result").exists());
 }
 
+// These fixtures use a single quoted string valid as both Nix and JSON.
+fn mock_nix_string_files(home: &Path) {
+    let nix = home.join("bin/nix-instantiate");
+    fs::write(&nix, "#!/bin/sh\nfor last do :; done\ncat \"$last\"\n").unwrap();
+    fs::set_permissions(nix, fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn deploy_runs_either_bash_or_nix_as_the_only_script() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    fs::create_dir(home.join("site")).unwrap();
+    let config = home.join("release.csd.toml");
+    for (ext, body) in [("sh", "echo only-sh"), ("nix", r#""echo only-nix""#)] {
+        let file = format!("deploy.{ext}");
+        if ext == "nix" {
+            mock_nix_string_files(home);
+        }
+        fs::write(home.join(&file), body).unwrap();
+        for commands in [format!("'{file}'"), format!("['{file}']")] {
+            fs::write(&config, format!("path = 'site'\ncommands = {commands}")).unwrap();
+            let out = run(home, &["demo", "deploy"], "", true);
+            assert!(out.contains(&format!("only-{ext}\n")));
+        }
+        fs::remove_file(home.join(file)).unwrap();
+    }
+}
+
 #[test]
 fn deploy_accepts_a_toml_list_of_script_paths_and_preserves_remote_commands() {
     let dir = fixture();
@@ -463,9 +493,7 @@ commands = ["scripts/check.sh", "./scripts/publish page.nix", "verify.bash"]"#,
     )
     .unwrap();
     fs::write(repo.join("verify.bash"), "[[ -s result ]]\ncat result").unwrap();
-    let nix = home.join("bin/nix-instantiate");
-    fs::write(&nix, "#!/bin/sh\nfor last do :; done\ncat \"$last\"\n").unwrap();
-    fs::set_permissions(nix, fs::Permissions::from_mode(0o700)).unwrap();
+    mock_nix_string_files(home);
 
     let out = run_from(home, &scripts, &["demo", "deploy"], "", true);
     assert!(out.contains("checked\npublished\n"));
@@ -562,6 +590,9 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
         "path = '~'\ncommands = []",
         "path = '~'\ncommands = [' ']",
         "path = '~'\ncommands = ['true']\nserver = 'other'",
+        "path = '~'\ncommands = 'missing.sh'",
+        "path = '~'\ncommands = 'missing.nix'",
+        "path = '~'\ncommands = 'echo not-a-file'",
         "path = '~'\ncommands = [{file = 'missing.sh'}]",
         "path = '~'\ncommands = [{file = 'empty.sh'}]",
         "path = '~'\ncommands = [{file = 'invalid.sh'}]",

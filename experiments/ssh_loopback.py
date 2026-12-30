@@ -187,6 +187,13 @@ commands = ["false", "touch skipped"]
                 (app / "dist/index.html").unlink()
                 await run("legacy", "deploy", data=secret, cwd=project, ok=False)
                 print(f"Deployed examples/{name} with Nix and OpenSSH")
+            deploy.write_text("""path = "workspaces/app"
+commands = [
+    { nix = 'let site = "public"; in "cat ${site}/index.html"' },
+]
+""")
+            assert "deploy-nix" in await run("legacy", "deploy", data=secret)
+            print("Verified the published page with inline Nix in TOML")
             config.write_text(original)
 
         # A password-only client configuration must allow the new public key

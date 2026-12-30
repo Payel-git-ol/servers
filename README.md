@@ -368,18 +368,21 @@ so that **the same command reattaches to the same session**.
 
 ## Deploy a project
 
-Put one deployment config in your project. Use a filename ending in
-`.csd.toml` or `.csd.nix`. Both formats require a remote `path` and an ordered
-list of `commands`. Here is a [TOML example](examples/deploy-config.csd.toml)
-for a checkout that already has a deployment script on the server.
+Put a file ending in `.csd.toml` in your project. Set `path` to the working
+directory on the server and list your local scripts in `commands`, in the
+order they should run. You can copy [this example](examples/deploy-files)
+into your project and adjust [release.csd.toml](examples/deploy-files/release.csd.toml).
 
 ```toml
 path = "workspaces/app"
-commands = [
-    "git pull --ff-only",
-    "./deploy.sh",
-]
+commands = ["check.sh", "publish.nix"]
 ```
+
+[check.sh](examples/deploy-files/check.sh) checks that the server already
+has a nonempty `~/workspaces/app/dist/index.html`. Then
+[publish.nix](examples/deploy-files/publish.nix) generates the Bash script
+that publishes the page to `public/index.html` and verifies the copy.
+Neither script needs an executable bit or a copy on the server.
 
 Choose the destination at the terminal. The project file contains no server
 name or credentials.
@@ -396,43 +399,44 @@ deploy to 193...
 ```
 
 The search starts in the current directory. Inside a Git checkout it walks
-up to the checkout root and uses the nearest directory with a matching file.
+up to the checkout root and uses the nearest directory with a `*.csd.toml`
+or [`*.csd.nix`](#write-the-whole-config-in-nix) file.
 Outside Git, run from the directory containing the file. Missing, ambiguous
-or invalid files stop deployment before SSH starts.
+or invalid configs stop deployment before SSH starts.
 
 **Review the config and referenced files before deploying a project.**
-String commands share one remote `sh -e` session under the selected account.
+Commands run in one remote `sh -e` session under the selected account.
 The directory must already exist. Relative paths and `~/` start in the
 remote user's home. Absolute paths work too. A failed directory change
 or step stops the deployment and returns an error. Output streams to the
 terminal. A protected alias prompts once for its secret.
 
-### Deploy with local Bash and Nix files
+### How command paths work
 
-Use `file` to run a script stored next to the config. For example, copy
-[these three files](examples/deploy-files) to your project. Running
-`servers lion deploy` checks the server's existing
-`~/workspaces/app/dist/index.html`, publishes it to `public/index.html`
-and verifies the copy.
+- A string such as `"scripts/check.sh"` or `"./publish.nix"` selects a local
+  file when the **whole string** matches a relative path next to the config
+  or inside a subdirectory. Paths stay relative to the config even when you
+  run `servers deploy` from a subdirectory. Script files must be UTF-8.
+- If there is no matching local script, the string runs as a remote shell
+  command. Use `{ file = "scripts/check.sh" }` to require a local file and
+  fail before SSH if it is missing. To always run the server's copy, use
+  [a command like `"bash ./deploy.sh"`](examples/deploy-config.csd.toml).
+- `.sh` and `.bash` files run under Bash on the server. A `.nix` file or an
+  inline `nix` expression produces a Bash script as a Nix string.
+
+You can mix file paths, remote commands and inline Nix in the same list.
 
 ```toml
 path = "workspaces/app"
 commands = [
+    "echo 'Starting deployment'",
     { file = "check.sh" },
-    { file = "publish.nix" },
+    "publish.nix",
     { nix = 'let site = "public"; in "test -s ${site}/index.html"' },
 ]
 ```
 
-- `file` names a local UTF-8 file relative to the config directory. The
-  file must be inside that directory or a subdirectory. Use a quoted
-  string for the filename in either config format.
-- [`check.sh`](examples/deploy-files/check.sh) runs under Bash on the server.
-  Both `.sh` and `.bash` work without an executable bit. A plain string
-  such as `"./deploy.sh"` still refers to a command on the server.
-- [`publish.nix`](examples/deploy-files/publish.nix) and the inline `nix`
-  expression each produce a Bash script as a Nix string. You can use
-  either form by itself, or mix them with shell commands in any order.
+Here is `publish.nix` from the example.
 
 ```nix
 let
@@ -440,6 +444,7 @@ let
 in ''
   mkdir -p ${site}
   cp dist/index.html ${site}/index.html
+  test -s ${site}/index.html
   echo "Published ${site}/index.html"
 ''
 ```

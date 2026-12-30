@@ -1,6 +1,6 @@
-# Copy to the project root and adjust for your remote checkout.
+# Run the script in the remote checkout, even if a local deploy.sh exists.
 path = "workspaces/app"
 commands = [
     "git pull --ff-only",
-    "./deploy.sh",
+    "bash ./deploy.sh",
 ]

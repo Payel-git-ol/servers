@@ -1,14 +1,29 @@
 //! Project-local deployment instructions. The target always comes from the CLI.
 use crate::{session::Session, sshconfig::Host, util};
-use serde::Deserialize;
+use serde::{de::DeserializeOwned, Deserialize};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     path: String,
-    commands: Vec<String>,
+    commands: Vec<Step>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum Step {
+    Shell(String),
+    File { file: String },
+    Nix { nix: String },
+}
+
+struct Deployment {
+    script: String,
+    stream: bool,
 }
 
 fn discover(start: &Path) -> Result<PathBuf, String> {
@@ -22,11 +37,16 @@ fn discover(start: &Path) -> Result<PathBuf, String> {
         let mut found = None;
         for entry in fs::read_dir(dir).map_err(error)? {
             let entry = entry.map_err(error)?;
-            if entry.file_name().as_encoded_bytes().ends_with(b".csd.toml")
+            let name = entry.file_name();
+            let name = name.as_encoded_bytes();
+            if (name.ends_with(b".csd.toml") || name.ends_with(b".csd.nix"))
                 && entry.file_type().map_err(error)?.is_file()
             {
                 if found.is_some() {
-                    return Err(format!("multiple *.csd.toml files in {}", dir.display()));
+                    return Err(format!(
+                        "multiple deployment files (*.csd.toml or *.csd.nix) in {}",
+                        dir.display()
+                    ));
                 }
                 found = Some(entry.path());
             }
@@ -38,30 +58,110 @@ fn discover(start: &Path) -> Result<PathBuf, String> {
             break;
         }
     }
-    Err("no *.csd.toml deployment file found in this project".into())
+    Err("no *.csd.toml or *.csd.nix deployment file found in this project".into())
 }
 
-impl Config {
-    fn load(file: &Path) -> Result<Self, String> {
-        let text = fs::read_to_string(file).map_err(|e| format!("{}: {e}", file.display()))?;
-        let config: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-        let invalid = |value: &str| value.trim().is_empty() || value.contains('\0');
-        if invalid(&config.path) {
-            return Err(format!("{}: expected a non-empty path", file.display()));
-        }
-        if config.commands.is_empty() || config.commands.iter().any(|s| invalid(s)) {
-            return Err(format!(
-                "{}: expected a non-empty list of commands",
-                file.display()
-            ));
-        }
-        Ok(config)
-    }
+enum Nix<'a> {
+    File(&'a Path),
+    Expression(&'a str),
+}
 
-    fn command(&self) -> String {
-        // Only commands are shell code. Expand home on the remote, keeping
-        // quotes, spaces and shell metacharacters in the path literal.
-        let dir = match self.path.as_str() {
+// Evaluate data locally, without passing project text through a local shell.
+fn evaluate<T: DeserializeOwned>(dir: &Path, source: Nix) -> Result<T, String> {
+    let mut cmd = Command::new("nix-instantiate");
+    cmd.current_dir(dir).env("NIX_PATH", "").args([
+        "--eval",
+        "--strict",
+        "--json",
+        "--restrict-eval",
+        "-I",
+        ".",
+        "--option",
+        "allow-import-from-derivation",
+        "false",
+    ]);
+    match source {
+        Nix::File(path) => cmd.arg("--").arg(path),
+        Nix::Expression(expr) => cmd.args(["--expr", "--", expr]),
+    };
+    let out = cmd
+        .output()
+        .map_err(|e| format!("local nix-instantiate: {e}"))?;
+    if !out.status.success() {
+        return Err(format!(
+            "nix-instantiate: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("invalid Nix result: {e}"))
+}
+
+fn validate(value: &str, name: &str) -> Result<(), String> {
+    if value.trim().is_empty() || value.contains('\0') {
+        return Err(format!("expected a non-empty {name} without NUL bytes"));
+    }
+    Ok(())
+}
+
+fn read_script(dir: &Path, file: &str) -> Result<String, String> {
+    validate(file, "file path")?;
+    let path = dir.join(file).canonicalize().map_err(|e| e.to_string())?;
+    if !path.starts_with(dir) || !path.is_file() {
+        return Err("expected a regular file inside the config directory".into());
+    }
+    match Path::new(file).extension().and_then(|ext| ext.to_str()) {
+        Some("sh" | "bash") => fs::read_to_string(path).map_err(|e| e.to_string()),
+        Some("nix") => evaluate(dir, Nix::File(&path)),
+        _ => Err("expected a .sh, .bash or .nix file".into()),
+    }
+}
+
+impl Step {
+    fn render(self, dir: &Path) -> Result<String, String> {
+        let body = match self {
+            Step::Shell(command) => {
+                validate(&command, "command")?;
+                return Ok(command);
+            }
+            Step::File { file } => read_script(dir, &file).map_err(|e| format!("{file}: {e}"))?,
+            Step::Nix { nix } => {
+                validate(&nix, "Nix expression")?;
+                evaluate(dir, Nix::Expression(&nix))?
+            }
+        };
+        validate(&body, "Bash script")?;
+        // Keep the script literal and separate from stdin, even for commands
+        // which read input. A file can itself contain a here-document.
+        let body = body.replace("\r\n", "\n");
+        let mut end = "SERVERS_BASH".to_string();
+        while body.lines().any(|line| line == end) {
+            end.push('_');
+        }
+        Ok(format!("bash -e /dev/fd/3 3<<'{end}'\n{body}\n{end}"))
+    }
+}
+
+impl Deployment {
+    fn load(file: &Path) -> Result<Self, String> {
+        let dir = file
+            .parent()
+            .unwrap()
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        let is_nix = file.extension().is_some_and(|ext| ext == "nix");
+        let config: Config = if is_nix {
+            evaluate(&dir, Nix::File(file))?
+        } else {
+            let text = fs::read_to_string(file).map_err(|e| e.to_string())?;
+            toml::from_str(&text).map_err(|e| e.to_string())?
+        };
+        validate(&config.path, "path")?;
+        if config.commands.is_empty() {
+            return Err("expected a non-empty list of commands".into());
+        }
+        // Expand home on the remote. Keep quotes, spaces and shell
+        // metacharacters in the path literal.
+        let remote = match config.path.as_str() {
             "~" => r#""$HOME""#.to_string(),
             path if path.starts_with('/') => util::sh_quote(path),
             path => format!(
@@ -69,10 +169,46 @@ impl Config {
                 util::sh_quote(path.strip_prefix("~/").unwrap_or(path))
             ),
         };
-        // sh -e alone allows the next step after a failed "build && test".
-        let steps = self.commands.join("\n[ \"$?\" -eq 0 ] || exit 1\n");
-        let script = format!("cd {dir}\n{steps}");
-        format!("sh -ec {}", util::sh_quote(&script))
+        let mut stream = is_nix;
+        let mut script = format!("cd {remote}\n");
+        for (i, step) in config.commands.into_iter().enumerate() {
+            // sh -e alone allows the next step after a failed "build && test".
+            if i > 0 {
+                script.push_str("\n[ \"$?\" -eq 0 ] || exit 1\n");
+            }
+            stream |= !matches!(step, Step::Shell(_));
+            script.push_str(
+                &step
+                    .render(&dir)
+                    .map_err(|e| format!("commands[{i}]: {e}"))?,
+            );
+        }
+        Ok(Self { script, stream })
+    }
+
+    fn execute(&self, session: &Session) -> std::io::Result<std::process::ExitStatus> {
+        let mut ssh = session.command("ssh");
+        if !self.stream {
+            // Preserve stdin for existing interactive shell commands.
+            return ssh
+                .arg(&session.alias)
+                .arg(format!("sh -ec {}", util::sh_quote(&self.script)))
+                .status();
+        }
+        // File contents can exceed argv limits. Parse the complete group before
+        // running anything and prevent steps from consuming the script as input.
+        let mut child = ssh
+            .args(["-T", &session.alias, "sh -es"])
+            .stdin(Stdio::piped())
+            .spawn()?;
+        let sent = writeln!(
+            child.stdin.take().unwrap(),
+            "{{\n{}\n}} </dev/null",
+            self.script
+        );
+        let status = child.wait()?;
+        sent?;
+        Ok(status)
     }
 }
 
@@ -82,15 +218,12 @@ pub fn run(host: &Host) -> Result<(), String> {
     }
     let cwd = std::env::current_dir().map_err(|e| format!("cwd: {e}"))?;
     let file = discover(&cwd)?;
-    let config = Config::load(&file)?;
+    let deployment = Deployment::load(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     println!("{}", util::info(&format!("deploy to {}...", host.alias)));
     println!("{}", util::dim(&format!("config: {}", file.display())));
     let session = Session::open(host)?;
-    let status = session
-        .command("ssh")
-        .arg(&host.alias)
-        .arg(config.command())
-        .status()
+    let status = deployment
+        .execute(&session)
         .map_err(|e| format!("ssh: {e}"))?;
     if !status.success() {
         return Err(format!("deploy to {} failed with {status}", host.alias));
@@ -116,7 +249,7 @@ mod tests {
         let project = root.join("project.csd.toml");
         fs::write(&project, "").unwrap();
         assert_eq!(discover(&sub).unwrap(), project);
-        let local = sub.join("local.csd.toml");
+        let local = sub.join("local.csd.nix");
         fs::write(&local, "").unwrap();
         assert_eq!(discover(&sub).unwrap(), local);
     }

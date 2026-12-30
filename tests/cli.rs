@@ -46,7 +46,7 @@ elif [ "$1" = -i ]; then
 fi
 case "$*" in *"reject.test"*) exit 1 ;; esac
 for last do :; done
-case "$last" in "sh -ec "*) exec sh -c "$last" ;; esac
+case "$last" in "sh -ec "*|"sh -es") exec sh -c "$last" ;; esac
 "#,
         )
         .unwrap();
@@ -65,9 +65,13 @@ exec "$HELPER" "Enter passphrase for key '$KEY': "
 }
 
 fn run(home: &Path, args: &[&str], input: &str, success: bool) -> String {
+    run_from(home, home, args, input, success)
+}
+
+fn run_from(home: &Path, cwd: &Path, args: &[&str], input: &str, success: bool) -> String {
     let mut child = Command::new(env!("CARGO_BIN_EXE_servers"))
         .args(args)
-        .current_dir(home)
+        .current_dir(cwd)
         .env("HOME", home)
         .env_remove("USERPROFILE")
         .env(
@@ -371,6 +375,107 @@ commands = [
 }
 
 #[test]
+fn deploy_streams_local_bash_files_from_the_config_directory() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    let repo = home.join("project");
+    let sub = repo.join("src");
+    fs::create_dir_all(&sub).unwrap();
+    fs::create_dir(repo.join(".git")).unwrap();
+    fs::create_dir(home.join("site")).unwrap();
+    fs::write(
+        repo.join("release.csd.toml"),
+        r#"path = "site"
+commands = [
+    "export version=42",
+    { file = "build's $(touch unexpected).bash" },
+    { file = "publish.sh" },
+    "cat result",
+]"#,
+    )
+    .unwrap();
+    // No executable bit or remote copy. Exceed the usual single-argument limit.
+    let build = repo.join("build's $(touch unexpected).bash");
+    fs::write(
+        &build,
+        format!(
+            "# {}\ncat >/dev/null\nitems=(release \"$version\")\necho \"${{items[*]}}\" > result",
+            "x".repeat(140_000)
+        ),
+    )
+    .unwrap();
+    fs::write(
+        repo.join("publish.sh"),
+        "cat >> result <<'SERVERS_BASH'\r\npublished\r\nSERVERS_BASH\r\n",
+    )
+    .unwrap();
+    let out = run_from(home, &sub, &["demo", "deploy"], "", true);
+    assert!(out.contains("release 42\npublished\n"));
+    assert!(!home.join("site/unexpected").exists());
+    assert!(!sub.join("unexpected").exists());
+    assert_eq!(
+        fs::read_to_string(home.join("calls")).unwrap(),
+        "ssh -T demo sh -es\n"
+    );
+
+    fs::write(build, "false\ntouch unexpected\n").unwrap();
+    fs::remove_file(home.join("site/result")).unwrap();
+    run_from(home, &sub, &["demo", "deploy"], "", false);
+    assert!(!home.join("site/unexpected").exists());
+    assert!(!home.join("site/result").exists());
+}
+
+#[test]
+fn deploy_evaluates_nix_configs_files_and_inline_expressions() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
+    let repo = home.join("project");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(home.join("site")).unwrap();
+    fs::write(repo.join("release.csd.nix"), "{}").unwrap();
+    fs::write(repo.join("build step.nix"), "\"echo build\"").unwrap();
+    let nix = home.join("bin/nix-instantiate");
+    fs::write(
+        &nix,
+        r##"#!/bin/sh
+set -eu
+test "$PWD" = "$HOME/project"
+for last do :; done
+case "$last" in
+    *release.csd.nix)
+        echo '{"path":"site","commands":["echo start > result",{"file":"build step.nix"},{"nix":"expr"},"cat result"]}' ;;
+    *"build step.nix") echo '"echo build >> result"' ;;
+    expr) echo '"echo inline >> result"' ;;
+    bad) echo 'bad expression' >&2; exit 1 ;;
+    *) echo '{}' ;;
+esac
+"##,
+    )
+    .unwrap();
+    fs::set_permissions(nix, fs::Permissions::from_mode(0o700)).unwrap();
+    let out = run_from(home, &repo, &["deploy"], "1\n", true);
+    assert!(out.contains("start\nbuild\ninline\n"));
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    let config = repo.join("release.csd.toml");
+    fs::write(&config, "path = '~'\ncommands = ['true']").unwrap();
+    run_from(home, &repo, &["demo", "deploy"], "", false); // ambiguous
+    fs::remove_file(repo.join("release.csd.nix")).unwrap();
+    for expr in ["bad", "wrong-type"] {
+        fs::write(
+            &config,
+            format!("path = '~'\ncommands = ['true', {{nix = '{expr}'}}]"),
+        )
+        .unwrap();
+        run_from(home, &repo, &["demo", "deploy"], "", false);
+    }
+    assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), calls);
+}
+
+#[test]
 fn deploy_requires_one_valid_config_before_contacting_ssh() {
     let dir = fixture();
     let home = dir.path();
@@ -378,6 +483,13 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
     fs::create_dir(home.join(".ssh")).unwrap();
     fs::write(home.join(".ssh/config"), "Host demo\n").unwrap();
     fs::write(home.join("other.toml"), "").unwrap();
+    fs::write(home.join("empty.sh"), " \n").unwrap();
+    fs::write(home.join("invalid.sh"), b"echo ok\0").unwrap();
+    fs::write(home.join("valid.sh"), "true").unwrap();
+    fs::write(home.join("unknown.txt"), "true").unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("outside.sh"), "true").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("outside.sh"), home.join("link.sh")).unwrap();
     run(home, &["demo", "deploy"], "", false);
     let config = home.join("deploy-config.csd.toml");
     for data in [
@@ -388,6 +500,14 @@ fn deploy_requires_one_valid_config_before_contacting_ssh() {
         "path = '~'\ncommands = []",
         "path = '~'\ncommands = [' ']",
         "path = '~'\ncommands = ['true']\nserver = 'other'",
+        "path = '~'\ncommands = [{file = 'missing.sh'}]",
+        "path = '~'\ncommands = [{file = 'empty.sh'}]",
+        "path = '~'\ncommands = [{file = 'invalid.sh'}]",
+        "path = '~'\ncommands = [{file = 'unknown.txt'}]",
+        "path = '~'\ncommands = [{file = 'link.sh'}]",
+        "path = '~'\ncommands = [{file = 'valid.sh', nix = 'bad'}]",
+        "path = '~'\ncommands = [{file = 'valid.sh', server = 'other'}]",
+        "path = '~'\ncommands = [{nix = ' '}]",
     ] {
         fs::write(&config, data).unwrap();
         run(home, &["demo", "deploy"], "", false);

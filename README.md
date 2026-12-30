@@ -40,7 +40,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.7.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.7.1 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -63,7 +63,7 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.7.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.7.1 sh
 ```
 
 ### Manual download

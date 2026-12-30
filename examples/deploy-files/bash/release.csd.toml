@@ -1,0 +1,2 @@
+path = "workspaces/app"
+commands = "deploy.sh"

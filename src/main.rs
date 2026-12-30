@@ -828,7 +828,7 @@ fn help() {
     println!("  servers test                         check every server");
     println!("  servers <alias>                      connect");
     println!("  servers <alias> \"<cmd>\"              run a command there");
-    println!("  servers deploy                       pick a server for this project's *.csd.toml");
+    println!("  servers deploy                       pick a server for *.csd.toml or *.csd.nix");
     println!("  servers <alias> deploy               run the project's deployment commands there");
     println!("  servers send <path> [in <dest>]      upload a file (pick a server)");
     println!("  servers <alias> send <path> [in <dest>]");

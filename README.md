@@ -27,6 +27,17 @@ servers lion opencode "workspaces/pay3flow"
 
 ## Install
 
+### Nix (x86-64 and ARM64 Linux, Apple silicon macOS)
+
+From the repository checkout, install into your user profile or run once:
+
+```sh
+nix profile add .#servers
+nix run . -- --help
+```
+
+The package builds from `Cargo.lock` and includes OpenSSH as a runtime dependency.
+
 ### Windows (PowerShell)
 
 The installer downloads `servers.exe`, verifies its SHA-256 checksum, places it

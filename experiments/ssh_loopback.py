@@ -1,4 +1,4 @@
-"""Verify protected setup, updates, deployment and SCP. Requires asyncssh.
+"""Verify protected setup, reconnection, updates, deployment and SCP. Requires asyncssh.
 
 Install nix-instantiate to also deploy the Nix examples.
 """
@@ -23,6 +23,7 @@ async def verify(home):
     (home / "initial").chmod(0o600)
     allowed = [key.convert_to_public()]
     connections = []
+    logins = 0
     password = None
 
     class SFTP(asyncssh.SFTPServer):
@@ -46,7 +47,15 @@ async def verify(home):
             return username == "tester" and supplied == password
 
     async def handle(process):
-        if "authorized_keys" in process.command:
+        nonlocal logins
+        if process.command is None:
+            logins += 1
+            if logins == 1:
+                # Drop an authenticated shell without sending an exit status.
+                process.channel.get_connection().abort()
+                return
+            process.stdout.write("reconnected\n")
+        elif "authorized_keys" in process.command:
             public = re.search(r"ssh-ed25519 [A-Za-z0-9+/=]+", process.command)
             assert public
             allowed[:] = [asyncssh.import_public_key(public.group())]
@@ -120,6 +129,10 @@ exec /usr/bin/{program} -F "$HOME/.ssh/config" -o "UserKnownHostsFile=$HOME/know
         assert "login-ok" in await run("demo", "uptime", data=secret)
         assert "online" in await run("test", data=secret)
         print("OpenSSH authentication, remote command and health check succeeded")
+        out = await run("demo", data=secret)
+        assert logins == 2 and "reconnected\n" in out
+        assert out.count("Post-quantum key:") == 1
+        print("OpenSSH reconnected after a dropped shell with one unlock")
         (home / "hello").write_text("transfer\n")
         await run("demo", "send", "hello", "in", "/", data=secret)
         assert (remote / "hello").read_text() == "transfer\n"

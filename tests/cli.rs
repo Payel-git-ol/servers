@@ -239,7 +239,12 @@ fn password_add_uses_askpass_when_sshpass_is_missing() {
     let dir = fixture();
     let home = dir.path();
     fs::remove_file(home.join("bin/sshpass")).unwrap();
-    run(home, &["add"], "user@five.test\nP\n initial password \n", true);
+    run(
+        home,
+        &["add"],
+        "user@five.test\nP\n initial password \n",
+        true,
+    );
     let log = fs::read_to_string(home.join("calls")).unwrap();
     assert!(log.contains("ssh -o PreferredAuthentications=password"));
     assert!(!log.contains("sshpass"));
@@ -415,10 +420,15 @@ commands = [
     assert!(out.contains("release 42\npublished\n"));
     assert!(!home.join("site/unexpected").exists());
     assert!(!sub.join("unexpected").exists());
-    assert_eq!(
-        fs::read_to_string(home.join("calls")).unwrap(),
-        "ssh -T demo sh -es\n"
-    );
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    let sessions: Vec<_> = calls
+        .lines()
+        .filter(|s| !s.starts_with("ssh -G "))
+        .collect();
+    assert_eq!(sessions.len(), 1);
+    assert!(sessions[0].ends_with(" demo sh -es"));
+    assert!(sessions[0].contains("-oStdinNull=no"));
+    assert!(sessions[0].contains("-oForkAfterAuthentication=no"));
 
     fs::write(build, "false\ntouch unexpected\n").unwrap();
     fs::remove_file(home.join("site/result")).unwrap();

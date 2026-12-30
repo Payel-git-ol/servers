@@ -195,6 +195,21 @@ impl Deployment {
                 .arg(format!("sh -ec {}", util::sh_quote(&self.script)))
                 .status();
         }
+        // Background logins can discard the script and report success. Probe
+        // option support locally, without overriding the user's IgnoreUnknown
+        // or processing their SSH config twice.
+        let foreground = ["-oStdinNull=no", "-oForkAfterAuthentication=no"];
+        if Command::new("ssh")
+            .args(["-G", "-F", "none", "-T"])
+            .args(foreground)
+            .arg(&session.alias)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?
+            .success()
+        {
+            ssh.args(foreground);
+        }
         // File contents can exceed argv limits. Parse the complete group before
         // running anything and prevent steps from consuming the script as input.
         let mut child = ssh

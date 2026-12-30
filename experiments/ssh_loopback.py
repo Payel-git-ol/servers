@@ -166,6 +166,16 @@ commands = ["false", "touch skipped"]
 
         if nix := shutil.which("nix-instantiate"):
             (home / "nix-instantiate").symlink_to(nix)
+            # A background login normally discards stdin. Deployment must
+            # still deliver the script and wait for the remote exit status.
+            config = home / ".ssh/config"
+            original = config.read_text()
+            config.write_text(original.replace("Host legacy\n", """Host legacy
+    IgnoreUnknown StdinNull,ForkAfterAuthentication,ExampleOption
+    ExampleOption yes
+    StdinNull yes
+    ForkAfterAuthentication yes
+"""))
             app = remote / "workspaces/app"
             (app / "dist").mkdir(parents=True)
             for name in ("deploy-files", "deploy-nix"):
@@ -174,7 +184,10 @@ commands = ["false", "touch skipped"]
                 out = await run("legacy", "deploy", data=secret, cwd=project)
                 assert "Published public/index.html" in out
                 assert (app / "public/index.html").read_text() == name
+                (app / "dist/index.html").unlink()
+                await run("legacy", "deploy", data=secret, cwd=project, ok=False)
                 print(f"Deployed examples/{name} with Nix and OpenSSH")
+            config.write_text(original)
 
         # A password-only client configuration must allow the new public key
         # after the upgrade, even when the old password no longer works.

@@ -1,6 +1,7 @@
 mod add;
 mod agents;
 mod deploy;
+mod init;
 mod menu;
 mod quantum;
 mod session;
@@ -55,6 +56,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         "add" => add::server(&config, &hosts, rest),
+        "init" => init::run(rest),
         "deploy" => {
             if !rest.is_empty() {
                 return Err("usage: servers [<alias>] deploy".into());
@@ -828,6 +830,7 @@ fn help() {
     println!("  servers test                         check every server");
     println!("  servers <alias>                      connect");
     println!("  servers <alias> \"<cmd>\"              run a command there");
+    println!("  servers init                         create deploy.csd.toml and AGENTS_SERVERS.md");
     println!("  servers deploy                       pick a server for *.csd.toml or *.csd.nix");
     println!("  servers <alias> deploy               run the project's deployment commands there");
     println!("  servers send <path> [in <dest>]      upload a file (pick a server)");

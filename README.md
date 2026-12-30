@@ -16,6 +16,7 @@ session that dies when the network blinks.
 servers                        # pick a server and connect
 servers lion                   # connect
 servers lion "docker ps"       # run one command there
+servers init                   # create deploy.csd.toml and AGENTS_SERVERS.md
 servers deploy                 # pick a host for *.csd.toml or *.csd.nix
 servers lion deploy            # deploy directly to lion
 servers lion opencode          # opencode in ~ on lion
@@ -39,7 +40,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.6.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.7.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -62,7 +63,7 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.6.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.7.0 sh
 ```
 
 ### Manual download
@@ -368,6 +369,30 @@ so that **the same command reattaches to the same session**.
 
 ## Deploy a project
 
+### Start with `servers init`
+
+Run `servers init` in a project directory. It creates two files:
+
+- `deploy.csd.toml` - a starter deployment config with `path = "workspaces/app"`
+  and `commands` that pull the remote checkout and run `bash ./deploy.sh`.
+  Edit both for your project.
+- `AGENTS_SERVERS.md` - instructions for coding agents working in this project:
+  how to list hosts, run remote commands, deploy, transfer files and work with
+  agents on the server. It does not cover installing `servers`, because
+  running `servers init` means it is already installed.
+
+Existing files are never overwritten: if either file already exists,
+`servers init` fails without writing anything.
+
+```console
+$ servers init
+ok: created deploy.csd.toml
+ok: created AGENTS_SERVERS.md
+edit deploy.csd.toml, then run `servers deploy` or `servers <alias> deploy`
+```
+
+### Deployment config
+
 Put a file ending in `.csd.toml` in your project. Set `path` to the working
 directory on the server and `commands` to the path of **one local deployment
 file**. Choose either Bash or Nix.
@@ -640,6 +665,7 @@ servers test                             check every server
 
 servers <alias>                          connect
 servers <alias> "<cmd>"                  run a command there
+servers init                             create deploy.csd.toml and AGENTS_SERVERS.md
 servers deploy                           deploy the project (pick a server)
 servers <alias> deploy                   deploy from *.csd.toml or *.csd.nix on this server
 servers send <path> [in <dest>]          upload (pick a server)

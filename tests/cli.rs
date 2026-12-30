@@ -324,6 +324,32 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
 }
 
 #[test]
+fn init_creates_project_files_and_does_not_overwrite_them() {
+    let dir = fixture();
+    let home = dir.path();
+    let out = run(home, &["init"], "", true);
+    assert!(out.contains("created deploy.csd.toml"));
+    assert!(out.contains("created AGENTS_SERVERS.md"));
+    let deploy = fs::read_to_string(home.join("deploy.csd.toml")).unwrap();
+    assert!(deploy.contains("path = \"workspaces/app\""));
+    assert!(deploy.contains("bash ./deploy.sh"));
+    let agents = fs::read_to_string(home.join("AGENTS_SERVERS.md")).unwrap();
+    assert!(agents.contains("servers list"));
+    assert!(agents.contains("servers <alias> deploy"));
+    assert!(agents.contains("servers <alias> send"));
+    assert!(!agents.contains("install.ps1") && !agents.contains("install.sh"));
+
+    fs::write(home.join("deploy.csd.toml"), "mine\n").unwrap();
+    run(home, &["init"], "", false);
+    assert_eq!(
+        fs::read_to_string(home.join("deploy.csd.toml")).unwrap(),
+        "mine\n"
+    );
+    run(home, &["init", "extra"], "", false);
+    assert!(!home.join("calls").exists());
+}
+
+#[test]
 fn deploy_uses_the_selected_alias_and_runs_the_project_commands_in_order() {
     let dir = fixture();
     let home = dir.path();

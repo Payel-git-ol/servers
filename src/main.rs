@@ -79,6 +79,7 @@ fn run(args: &[String]) -> Result<(), String> {
             println!("{} '{}' -> '{}'", ok("ok:"), old, new);
             Ok(())
         }
+        "config" | "ssh-config" => config_command(rest),
         "edit" => {
             edit_config(&config);
             Ok(())
@@ -171,6 +172,61 @@ fn alias_command(host: &sshconfig::Host, rest: &[String]) -> Result<(), String> 
     }
 }
 
+fn config_command(rest: &[String]) -> Result<(), String> {
+    match rest {
+        [] => {
+            let path = util::ssh_config_path();
+            let kind = if util::custom_ssh_config_path().is_some() {
+                "custom"
+            } else {
+                "default"
+            };
+            println!("{} {} ({})", info("ssh config:"), path.display(), kind);
+            if std::env::var_os("SERVERS_SSH_CONFIG").is_some_and(|v| !v.is_empty()) {
+                println!(
+                    "{}",
+                    dim("SERVERS_SSH_CONFIG overrides the saved path")
+                );
+            }
+            Ok(())
+        }
+        [flag] if flag == "--reset" || flag == "default" => {
+            util::set_ssh_config_path(None)?;
+            println!(
+                "{} SSH config path reset to {}",
+                ok("ok:"),
+                util::default_ssh_config_path().display()
+            );
+            Ok(())
+        }
+        [input] if !input.starts_with("--") => {
+            let expanded = util::expand_path(input);
+            let path = if expanded.is_absolute() {
+                expanded
+            } else {
+                std::env::current_dir()
+                    .map_err(|e| format!("cwd: {e}"))?
+                    .join(expanded)
+            };
+            if !path.is_file() {
+                return Err(format!("file not found: {}", path.display()));
+            }
+            util::set_ssh_config_path(Some(&path))?;
+            println!(
+                "{} SSH config path set to {}",
+                ok("ok:"),
+                path.display()
+            );
+            println!(
+                "{}",
+                dim("ssh and scp commands started by servers will use this file")
+            );
+            Ok(())
+        }
+        _ => Err("usage: servers config [<path>|--reset]".into()),
+    }
+}
+
 fn parse_dest(rest: &[String], from: usize) -> Option<String> {
     match rest.get(from).map(|s| s.as_str()) {
         Some("in") => rest.get(from + 1).cloned(),
@@ -234,7 +290,10 @@ fn pick_host<'a>(
     title: &str,
 ) -> Result<Option<&'a sshconfig::Host>, String> {
     if hosts.is_empty() {
-        return Err("no hosts in ~/.ssh/config (try `servers add`)".to_string());
+        return Err(format!(
+            "no hosts in {} (try `servers add`)",
+            util::ssh_config_label()
+        ));
     }
     Ok(menu::pick(&host_items(hosts), title).map(|i| &hosts[i]))
 }
@@ -292,7 +351,13 @@ fn pick_and_transfer(
 
 fn list_hosts(hosts: &[sshconfig::Host]) {
     if hosts.is_empty() {
-        println!("{}", dim("no hosts in ~/.ssh/config — try `servers add`"));
+        println!(
+            "{}",
+            dim(&format!(
+                "no hosts in {} — try `servers add`",
+                util::ssh_config_label()
+            ))
+        );
         return;
     }
     println!("{}", info("configured servers:"));
@@ -304,7 +369,10 @@ fn list_hosts(hosts: &[sshconfig::Host]) {
 
 fn test_servers(hosts: &[sshconfig::Host]) {
     if hosts.is_empty() {
-        println!("{}", dim("no hosts in ~/.ssh/config"));
+        println!(
+            "{}",
+            dim(&format!("no hosts in {}", util::ssh_config_label()))
+        );
         return;
     }
     let mut handles = Vec::new();
@@ -845,6 +913,7 @@ fn help() {
     println!("  servers list                         list configured servers");
     println!("  servers add                          install a key with a password or SSH config/key path");
     println!("  servers add --hashed=quantum         protect a new SSH key with ML-KEM and AES-256-GCM");
+    println!("  servers config <path>                use another SSH config file (--reset restores default)");
     println!("  servers <alias> update --hashed=quantum  protect an existing server with a new key");
     println!("  servers remove <alias>               drop it from ~/.ssh/config");
     println!("  servers rename <old> <new>           rename an alias");

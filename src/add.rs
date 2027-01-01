@@ -20,6 +20,8 @@ fn resolve(address: &str, config: Option<&Path>) -> Result<Endpoint, String> {
     cmd.arg("-G");
     if let Some(path) = config {
         cmd.arg("-F").arg(path);
+    } else {
+        util::apply_ssh_config(&mut cmd);
     }
     let out = cmd
         .arg(address)
@@ -131,12 +133,17 @@ impl<'a> Login<'a> {
         );
         let use_sshpass = matches!(self, Self::Password(_)) && util::which("sshpass").is_some();
         let mut cmd = match self {
-            Self::Configured => Command::new("ssh"),
+            Self::Configured => {
+                let mut cmd = Command::new("ssh");
+                util::apply_ssh_config(&mut cmd);
+                cmd
+            }
             Self::Password(_) if use_sshpass => {
                 let mut cmd = Command::new("sshpass");
                 // Keep the password out of the process list and environment.
                 cmd.args(["-d", "0", "ssh", "-o", "PreferredAuthentications=password"])
                     .stdin(Stdio::piped());
+                util::apply_ssh_config(&mut cmd);
                 cmd
             }
             Self::Password(password) => {
@@ -157,11 +164,13 @@ impl<'a> Login<'a> {
                         "NumberOfPasswordPrompts=1",
                     ])
                     .stdin(Stdio::null());
+                util::apply_ssh_config(&mut cmd);
                 cmd
             }
             Self::Identity(path) => {
                 let mut cmd = Command::new("ssh");
                 cmd.args(["-o", "IdentitiesOnly=yes", "-i"]).arg(path);
+                util::apply_ssh_config(&mut cmd);
                 cmd
             }
             Self::Config(path) => {
@@ -255,7 +264,10 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
         sshconfig::add_host(config, &alias, &hostname, user, Some(&key.identity), port)?;
         return finish_protected(
             key,
-            &format!("added '{alias}' to ~/.ssh/config — try: servers {alias}"),
+            &format!(
+                "added '{alias}' to {} — try: servers {alias}",
+                util::ssh_config_label()
+            ),
         );
     }
     let pubkey = util::ensure_key()?;
@@ -263,9 +275,10 @@ pub fn server(config: &Path, hosts: &[Host], args: &[String]) -> Result<(), Stri
     login.install(&address, &key_body)?;
     sshconfig::add_host(config, &alias, &hostname, user, Some("~/.ssh/lefine"), port)?;
     println!(
-        "{} added '{}' to ~/.ssh/config — try: ssh {}",
+        "{} added '{}' to {} — try: ssh {}",
         util::ok("ok:"),
         alias,
+        util::ssh_config_label(),
         alias
     );
     Ok(())
@@ -303,7 +316,10 @@ pub fn update(config: &Path, host: &Host, args: &[String]) -> Result<(), String>
     update.commit()?;
     finish_protected(
         key,
-        &format!("updated '{alias}' in ~/.ssh/config — try: servers {alias}"),
+        &format!(
+            "updated '{alias}' in {} — try: servers {alias}",
+            util::ssh_config_label()
+        ),
     )
 }
 

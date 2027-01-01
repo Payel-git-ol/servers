@@ -51,7 +51,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.7.1 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.8.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -74,7 +74,7 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.7.1 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.8.0 sh
 ```
 
 ### Manual download
@@ -618,6 +618,29 @@ Ordinary aliases use your existing OpenSSH setup.
 - anything `servers` cannot express is still one command away: `servers lion`
   opens a real interactive shell
 
+### A config file somewhere else
+
+If the hosts are in an SSH config outside `~/.ssh/config` (for example after
+copying the utility to a server with its own layout), point `servers` at it:
+
+```console
+$ servers config /etc/servers/ssh/config
+ok: SSH config path set to /etc/servers/ssh/config
+ssh and scp commands started by servers will use this file
+
+$ servers config                # show the active config path
+ssh config: /etc/servers/ssh/config (custom)
+
+$ servers config --reset        # go back to ~/.ssh/config
+```
+
+`servers list`, `add`, `remove`, `rename`, `edit`, `deploy`, transfers, agent
+sessions and `test` all use the selected file, and every `ssh`/`scp` call gets
+the matching `-F <path>` option. `servers add` appends the new `Host` block to
+that file. The choice is saved in `~/.servers/config.toml` under `[ssh]`.
+Set `SERVERS_SSH_CONFIG=/path/to/config` to override it for one shell (this
+takes precedence over the saved path).
+
 ### Passwords and private keys
 
 - **Private keys**: point a host at any key with `IdentityFile`, or rely on
@@ -639,6 +662,10 @@ Created on first run. It describes the agents you have and, for `--mirror` mode,
 how syncing behaves.
 
 ```toml
+[ssh]
+# optional: SSH config used instead of ~/.ssh/config (set with `servers config <path>`)
+config = "/path/to/ssh_config"
+
 [sync]
 interval = 5   # seconds between sync passes (--mirror mode only)
 exclude  = ["node_modules", ".venv", "__pycache__", "target", ".next", "dist", ".cache", "*.pyc"]
@@ -683,9 +710,10 @@ servers list                             list configured servers
 servers add                              install a key using a password or SSH file
 servers add --hashed=quantum             install a new key protected with ML-KEM and AES
 servers <alias> update --hashed=quantum  protect an existing login with a new key
-servers remove <alias>                   drop it from ~/.ssh/config
+servers config <path>                    use another SSH config file (--reset restores default)
+servers remove <alias>                   drop it from the configured SSH config
 servers rename <old> <new>               rename an alias
-servers edit                             open ~/.ssh/config in your editor
+servers edit                             open the SSH config in your editor
 servers test                             check every server
 
 servers <alias>                          connect and retry dropped SSH logins

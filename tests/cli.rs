@@ -798,6 +798,62 @@ fn update_preserves_manual_ssh_settings_and_rolls_back_failed_setup() {
 }
 
 #[test]
+fn custom_ssh_config_path_is_persisted_and_passed_to_ssh_and_scp() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join("configs")).unwrap();
+    let custom = home.join("configs/prod ssh config");
+    fs::write(
+        &custom,
+        "Host remote\n  HostName remote.test\n  User me\n",
+    )
+    .unwrap();
+
+    let path = custom.to_string_lossy().to_string();
+    let output = run(home, &["config", &path], "", true);
+    assert!(output.contains("SSH config path set to"));
+    let saved = fs::read_to_string(home.join(".servers/config.toml")).unwrap();
+    assert!(saved.contains("[ssh]") && saved.contains(&path));
+
+    let output = run(home, &["config"], "", true);
+    assert!(output.contains("custom") && output.contains(&path));
+    let output = run(home, &["list"], "", true);
+    assert!(output.contains("remote") && output.contains("me@remote.test"));
+
+    run(home, &["remote"], "", true);
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains(&format!("ssh -F {} remote", custom.display())));
+
+    fs::write(home.join("report.txt"), "x").unwrap();
+    fs::write(home.join("calls"), "").unwrap();
+    run(home, &["remote", "send", "report.txt"], "", true);
+    let calls = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(calls.contains(&format!("scp -F {}", custom.display())));
+
+    fs::write(home.join("calls"), "").unwrap();
+    run(
+        home,
+        &["add"],
+        "user@added.test\nP\n initial password \n",
+        true,
+    );
+    let added = fs::read_to_string(&custom).unwrap();
+    assert!(added.contains("Host added") && added.contains("HostName added.test"));
+    assert!(!home.join(".ssh/config").exists());
+    let install = fs::read_to_string(home.join("calls")).unwrap();
+    assert!(install.contains(&format!("-F {}", custom.display())));
+
+    run(home, &["config", "/no/such/ssh_config"], "", false);
+    let output = run(home, &["config", "--reset"], "", true);
+    assert!(output.contains("reset"));
+    let saved = fs::read_to_string(home.join(".servers/config.toml")).unwrap();
+    assert!(!saved.contains("[ssh]"));
+    let output = run(home, &["list"], "", true);
+    assert!(output.contains("no hosts in ~/.ssh/config"));
+    run(home, &["config", "--unknown"], "", false);
+}
+
+#[test]
 fn update_accepts_an_alternate_login_file_only_for_the_same_destination() {
     let dir = fixture();
     let home = dir.path();

@@ -30,6 +30,7 @@ impl Session {
 
     pub fn command(&self, program: &str) -> Command {
         let mut cmd = Command::new(program);
+        crate::util::apply_ssh_config(&mut cmd);
         if let Some(identity) = &self.identity {
             // Never cache this key, use an existing master, or leave a reusable
             // control socket behind when the protected operation ends.

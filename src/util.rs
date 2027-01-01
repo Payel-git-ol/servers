@@ -15,8 +15,91 @@ pub fn servers_dir() -> PathBuf {
     home().join(".servers")
 }
 
-pub fn ssh_config_path() -> PathBuf {
+pub fn default_ssh_config_path() -> PathBuf {
     home().join(".ssh").join("config")
+}
+
+fn servers_config_path() -> PathBuf {
+    servers_dir().join("config.toml")
+}
+
+/// Explicitly configured SSH config path, from `SERVERS_SSH_CONFIG` or
+/// `~/.servers/config.toml` (`[ssh] config = "..."` or `ssh_config = "..."`).
+pub fn configured_ssh_config() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os("SERVERS_SSH_CONFIG").filter(|v| !v.is_empty()) {
+        return Some(expand_path(&value.to_string_lossy()));
+    }
+    let text = std::fs::read_to_string(servers_config_path()).ok()?;
+    let doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let value = doc
+        .get("ssh")
+        .and_then(|item| item.get("config"))
+        .and_then(|item| item.as_str())
+        .or_else(|| doc.get("ssh_config").and_then(|item| item.as_str()))?;
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(expand_path(value))
+    }
+}
+
+pub fn ssh_config_path() -> PathBuf {
+    configured_ssh_config().unwrap_or_else(default_ssh_config_path)
+}
+
+/// Only pass `-F` when the configured path differs from OpenSSH's default.
+pub fn custom_ssh_config_path() -> Option<PathBuf> {
+    configured_ssh_config().filter(|path| path != &default_ssh_config_path())
+}
+
+pub fn apply_ssh_config(cmd: &mut std::process::Command) {
+    if let Some(path) = custom_ssh_config_path() {
+        cmd.arg("-F").arg(path);
+    }
+}
+
+pub fn ssh_config_label() -> String {
+    match custom_ssh_config_path() {
+        Some(path) => path.display().to_string(),
+        None => "~/.ssh/config".to_string(),
+    }
+}
+
+/// Persist (or clear with `None`) the SSH config path in `~/.servers/config.toml`.
+pub fn set_ssh_config_path(path: Option<&std::path::Path>) -> Result<PathBuf, String> {
+    let file = servers_config_path();
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let mut doc: toml_edit::DocumentMut = if text.trim().is_empty() {
+        toml_edit::DocumentMut::new()
+    } else {
+        text.parse()
+            .map_err(|e| format!("{}: {e}", file.display()))?
+    };
+    match path {
+        Some(path) => {
+            let ssh = doc
+                .entry("ssh")
+                .or_insert(toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_mut()
+                .ok_or_else(|| format!("{}: [ssh] is not a table", file.display()))?;
+            ssh["config"] = toml_edit::value(path.to_string_lossy().as_ref());
+            doc.remove("ssh_config");
+        }
+        None => {
+            if let Some(table) = doc.get_mut("ssh").and_then(|item| item.as_table_mut()) {
+                table.remove("config");
+                if table.is_empty() {
+                    doc.remove("ssh");
+                }
+            }
+            doc.remove("ssh_config");
+        }
+    }
+    std::fs::write(&file, doc.to_string()).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(file)
 }
 
 pub fn now_secs() -> u64 {

@@ -5,6 +5,7 @@ mod init;
 mod menu;
 mod quantum;
 mod session;
+mod skill;
 mod sshconfig;
 mod sync;
 mod tarx;
@@ -924,7 +925,7 @@ fn help() {
     println!("  servers test                         check every server");
     println!("  servers <alias>                      connect and retry dropped SSH logins");
     println!("  servers <alias> \"<cmd>\"              run a command there");
-    println!("  servers init                         create deploy.csd.toml and AGENTS_SERVERS.md");
+    println!("  servers init                         create deploy.csd.toml, AGENTS_SERVERS.md and the project skill");
     println!("  servers deploy                       pick a server for *.csd.toml or *.csd.nix");
     println!("  servers <alias> deploy               run the project's deployment commands there");
     println!("  servers send <path> [in <dest>]      upload a file (pick a server)");

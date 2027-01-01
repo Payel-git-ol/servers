@@ -411,14 +411,19 @@ fn init_creates_project_files_and_does_not_overwrite_them() {
     let out = run(home, &["init"], "", true);
     assert!(out.contains("created deploy.csd.toml"));
     assert!(out.contains("created AGENTS_SERVERS.md"));
+    let path = ".agents/skills/servers/SKILL.md";
+    assert!(out.contains(&format!("created {path}")));
     let deploy = fs::read_to_string(home.join("deploy.csd.toml")).unwrap();
     assert!(deploy.contains("path = \"workspaces/app\""));
     assert!(deploy.contains("bash ./deploy.sh"));
     let agents = fs::read_to_string(home.join("AGENTS_SERVERS.md")).unwrap();
-    assert!(agents.contains("servers list"));
-    assert!(agents.contains("servers <alias> deploy"));
-    assert!(agents.contains("servers <alias> send"));
-    assert!(!agents.contains("install.ps1") && !agents.contains("install.sh"));
+    assert_eq!(agents.trim(), format!("[servers skill]({path})"));
+    let skill = fs::read_to_string(home.join(path)).unwrap();
+    assert!(skill.starts_with("---\nname: servers\ndescription: "));
+    assert!(skill.contains("servers list"));
+    assert!(skill.contains("servers <alias> deploy"));
+    assert!(skill.contains("servers <alias> send"));
+    assert!(!skill.contains("install.ps1") && !skill.contains("install.sh"));
 
     fs::write(home.join("deploy.csd.toml"), "mine\n").unwrap();
     run(home, &["init"], "", false);

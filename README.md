@@ -16,7 +16,7 @@ session that dies when the network blinks.
 servers                        # pick a server and connect
 servers lion                   # connect
 servers lion "docker ps"       # run one command there
-servers init                   # create deploy.csd.toml and AGENTS_SERVERS.md
+servers init                   # create a deployment config and project skill
 servers deploy                 # pick a host for *.csd.toml or *.csd.nix
 servers lion deploy            # deploy directly to lion
 servers lion opencode          # opencode in ~ on lion
@@ -51,7 +51,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.9.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.10.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -74,21 +74,49 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.9.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.10.0 sh
 ```
 
 ### Update
 
-Once installed, `servers` can replace itself with a verified release build:
+On x86-64 Linux and Windows, `servers` can install a verified release and its
+[agent skill](#agent-skill).
 
 ```sh
 servers update             # install the latest release
-servers update 0.9.0       # or a specific version (v0.9.0 also works)
+servers update 0.10.0       # or a specific version (v0.10.0 also works)
 ```
 
 The command downloads the binary and `SHA256SUMS` from GitHub, checks the
-checksum, and replaces the current executable. It needs `curl` or `wget` on
-`PATH`.
+checksum, and replaces the current executable. The new executable then installs
+its own skill. An invalid checksum leaves both unchanged. The updater needs
+`curl` or `wget` on `PATH`. For Nix installations, upgrade through Nix.
+
+### Agent skill
+
+The [servers skill](skills/servers/SKILL.md) teaches coding agents to use your
+SSH aliases, run commands, deploy a project and transfer files. Both installers
+and every `servers update` refresh it for the current user, without starting any
+agents or contacting your servers.
+
+- `~/.agents/skills/servers/SKILL.md` is the shared copy for agents such as
+  Freebuff, Codex and OpenCode.
+- The CLI also looks for agent configuration directories and commands on
+  `PATH`. For example, it writes `skills/servers/SKILL.md` under `~/.claude`,
+  `~/.codex`, `~/.config/opencode`, `~/.cursor` and `~/.gemini` when detected.
+  It respects absolute paths in `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+  `OPENCODE_CONFIG_DIR` and `XDG_CONFIG_HOME`.
+- For other agents, set `SERVERS_SKILL_DIRS` to additional absolute skills
+  directories, separated like `PATH` (`:` on Unix or `;` on Windows).
+
+Run `servers agents --install-skill` to refresh the copies offline, for example
+after adding an agent. For manual downloads, Nix and upgrades from v0.9.0,
+the first ordinary command (such as `servers help`) also installs a missing or
+outdated shared skill. `servers init` only writes to the project.
+
+Updates replace managed global copies and leave project files alone. If a
+different skill already owns the same name, the CLI reports its path and
+continues with other agents. Move the conflicting skill before retrying.
 
 ### Manual download
 
@@ -409,23 +437,23 @@ so that **the same command reattaches to the same session**.
 
 ### Start with `servers init`
 
-Run `servers init` in a project directory. It creates two files:
+Run `servers init` in a project directory. It creates three files.
 
 - `deploy.csd.toml` - a starter deployment config with `path = "workspaces/app"`
   and `commands` that pull the remote checkout and run `bash ./deploy.sh`.
   Edit both for your project.
-- `AGENTS_SERVERS.md` - instructions for coding agents working in this project:
-  how to list hosts, run remote commands, deploy, transfer files and work with
-  agents on the server. It does not cover installing `servers`, because
-  running `servers init` means it is already installed.
+- `.agents/skills/servers/SKILL.md` contains the bundled [agent skill](#agent-skill).
+- `AGENTS_SERVERS.md` contains only a relative link to that file. Commit both
+  files to share the instructions with teammates.
 
-Existing files are never overwritten: if either file already exists,
-`servers init` fails without writing anything.
+If any of the three files already exists, `servers init` fails without
+overwriting it or creating the others.
 
 ```console
 $ servers init
 ok: created deploy.csd.toml
 ok: created AGENTS_SERVERS.md
+ok: created .agents/skills/servers/SKILL.md
 edit deploy.csd.toml, then run `servers deploy` or `servers <alias> deploy`
 ```
 
@@ -702,7 +730,8 @@ resolved from your own `PATH`.
 `servers agents` shows every configured agent and whether it is installed
 locally.
 
-Local state, all under `~/.servers`:
+The CLI keeps its own state under `~/.servers`. The [agent skill](#agent-skill)
+goes into each agent's discovery directory.
 
 ```
 ~/.servers/
@@ -724,7 +753,7 @@ servers add                              install a key using a password or SSH f
 servers add --hashed=quantum             install a new key protected with ML-KEM and AES
 servers <alias> update --hashed=quantum  protect an existing login with a new key
 servers config <path>                    use another SSH config file (--reset restores default)
-servers update [<version>]               download and install a newer release (default: latest)
+servers update [<version>]               install a release and its agent skill (default: latest)
 servers remove <alias>                   drop it from the configured SSH config
 servers rename <old> <new>               rename an alias
 servers edit                             open the SSH config in your editor
@@ -732,7 +761,7 @@ servers test                             check every server
 
 servers <alias>                          connect and retry dropped SSH logins
 servers <alias> "<cmd>"                  run a command there
-servers init                             create deploy.csd.toml and AGENTS_SERVERS.md
+servers init                             create deploy.csd.toml, AGENTS_SERVERS.md and the project skill
 servers deploy                           deploy the project (pick a server)
 servers <alias> deploy                   deploy from *.csd.toml or *.csd.nix on this server
 servers send <path> [in <dest>]          upload (pick a server)
@@ -746,6 +775,7 @@ servers <alias> <agent> --mirror [path]  run it locally on a synced copy
 servers <alias> sessions                 agents still running there
 servers <alias> sync|push|pull [path]    mirror mode: sync / force a direction
 servers agents                           list configured agents
+servers agents --install-skill           refresh the skill for local AI agents
 servers ws                               list local mirrors
 servers help                             this list
 ```

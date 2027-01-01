@@ -81,7 +81,14 @@ fn run_from(home: &Path, cwd: &Path, args: &[&str], input: &str, success: bool) 
 
 fn isolated(binary: &Path, home: &Path) -> Command {
     let mut cmd = Command::new(binary);
-    cmd.env("HOME", home).env_remove("USERPROFILE");
+    cmd.env("HOME", home).env_remove("USERPROFILE").env(
+        "PATH",
+        std::env::join_paths(
+            std::iter::once(home.join("bin"))
+                .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap(),
+    );
     for var in [
         "XDG_CONFIG_HOME",
         "CLAUDE_CONFIG_DIR",
@@ -100,14 +107,6 @@ fn run_cli(home: &Path, cwd: &Path, args: &[&str], input: &str) -> std::process:
     let mut child = isolated(Path::new(env!("CARGO_BIN_EXE_servers")), home)
         .args(args)
         .current_dir(cwd)
-        .env(
-            "PATH",
-            std::env::join_paths(
-                std::iter::once(home.join("bin"))
-                    .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-            )
-            .unwrap(),
-        )
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -423,30 +422,33 @@ fn protected_password_setup_never_reuses_the_plain_identity() {
 fn init_creates_project_files_and_does_not_overwrite_them() {
     let dir = fixture();
     let home = dir.path();
-    let out = run(home, &["init"], "", true);
+    let project = home.join("project");
+    fs::create_dir(&project).unwrap();
+    let out = run_from(home, &project, &["init"], "", true);
+    assert!(!home.join(".agents").exists());
     assert!(out.contains("created deploy.csd.toml"));
     assert!(out.contains("created AGENTS_SERVERS.md"));
     let path = ".agents/skills/servers/SKILL.md";
     assert!(out.contains(&format!("created {path}")));
-    let deploy = fs::read_to_string(home.join("deploy.csd.toml")).unwrap();
+    let deploy = fs::read_to_string(project.join("deploy.csd.toml")).unwrap();
     assert!(deploy.contains("path = \"workspaces/app\""));
     assert!(deploy.contains("bash ./deploy.sh"));
-    let agents = fs::read_to_string(home.join("AGENTS_SERVERS.md")).unwrap();
+    let agents = fs::read_to_string(project.join("AGENTS_SERVERS.md")).unwrap();
     assert_eq!(agents.trim(), format!("[servers skill]({path})"));
-    let skill = fs::read_to_string(home.join(path)).unwrap();
+    let skill = fs::read_to_string(project.join(path)).unwrap();
     assert!(skill.starts_with("---\nname: servers\ndescription: "));
     assert!(skill.contains("servers list"));
     assert!(skill.contains("servers <alias> deploy"));
     assert!(skill.contains("servers <alias> send"));
     assert!(!skill.contains("install.ps1") && !skill.contains("install.sh"));
 
-    fs::write(home.join("deploy.csd.toml"), "mine\n").unwrap();
-    run(home, &["init"], "", false);
+    fs::write(project.join("deploy.csd.toml"), "mine\n").unwrap();
+    run_from(home, &project, &["init"], "", false);
     assert_eq!(
-        fs::read_to_string(home.join("deploy.csd.toml")).unwrap(),
+        fs::read_to_string(project.join("deploy.csd.toml")).unwrap(),
         "mine\n"
     );
-    run(home, &["init", "extra"], "", false);
+    run_from(home, &project, &["init", "extra"], "", false);
     assert!(!home.join("calls").exists());
 }
 
@@ -979,14 +981,6 @@ fn installer_refreshes_skills_with_the_installed_binary() {
             .env("SHELL", "/bin/bash")
             .env("INSTALL_DIR", home.join("installed bin"))
             .env("BINARY_PATH", env!("CARGO_BIN_EXE_servers"))
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    home.join("bin").display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
             .output()
             .unwrap();
         assert!(
@@ -1061,22 +1055,13 @@ cp "$HOME/release/${url##*/}" "$out"
         )
         .unwrap();
     };
-    let update = |args: &[&str]| {
-        isolated(&installed, home)
-            .args(args)
-            .env(
-                "PATH",
-                std::env::join_paths(
-                    std::iter::once(home.join("bin"))
-                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-                )
-                .unwrap(),
-            )
-            .output()
-            .unwrap()
-    };
+    let update = |args: &[&str]| isolated(&installed, home).args(args).output().unwrap();
 
-    let first = b"#!/bin/sh\nset -eu\ntest \"$*\" = 'agents --install-skill'\necho updated > \"$HOME/ran-new-release\"\n".as_slice();
+    let first = br#"#!/bin/sh
+set -eu
+test "$*" = 'agents --install-skill'
+echo updated > "$HOME/ran-new-release"
+"#;
     write_release(first, true);
     let out = update(&["update"]);
     assert!(
@@ -1084,7 +1069,7 @@ cp "$HOME/release/${url##*/}" "$out"
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(fs::read(&installed).unwrap(), first);
+    assert_eq!(fs::read(&installed).unwrap(), first.as_slice());
     assert!(home.join("ran-new-release").is_file());
     let urls = fs::read_to_string(home.join("urls")).unwrap();
     assert!(urls.contains("/releases/latest/download/servers-linux-x86_64"));
@@ -1092,11 +1077,7 @@ cp "$HOME/release/${url##*/}" "$out"
 
     // Restore the real CLI so the next update can run; the installed file was
     // replaced by the fixture above.
-    let restore = || {
-        fs::copy(env!("CARGO_BIN_EXE_servers"), &installed).unwrap();
-        fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
-    };
-    restore();
+    fs::copy(env!("CARGO_BIN_EXE_servers"), &installed).unwrap();
     let second = fs::read(&installed).unwrap();
     write_release(&second, true);
     let skill = include_str!("../skills/servers/SKILL.md");
@@ -1104,7 +1085,7 @@ cp "$HOME/release/${url##*/}" "$out"
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, skill.replace("servers list", "old command")).unwrap();
     fs::write(home.join("urls"), "").unwrap();
-    let out = update(&["update", "0.9.0"]);
+    let out = update(&["update", "0.10.0"]);
     assert!(
         out.status.success(),
         "{}",
@@ -1117,16 +1098,15 @@ cp "$HOME/release/${url##*/}" "$out"
         skill
     );
     let urls = fs::read_to_string(home.join("urls")).unwrap();
-    assert!(urls.contains("/releases/download/v0.9.0/servers-linux-x86_64"));
-    assert!(urls.contains("/releases/download/v0.9.0/SHA256SUMS"));
+    assert!(urls.contains("/releases/download/v0.10.0/servers-linux-x86_64"));
+    assert!(urls.contains("/releases/download/v0.10.0/SHA256SUMS"));
 
-    let original = fs::read(&installed).unwrap();
     fs::remove_file(home.join("ran-new-release")).unwrap();
     fs::remove_file(home.join(".agents/skills/servers/SKILL.md")).unwrap();
     write_release(first, false);
     let out = update(&["update"]);
     assert!(!out.status.success());
-    assert_eq!(fs::read(&installed).unwrap(), original);
+    assert_eq!(fs::read(&installed).unwrap(), second);
     assert!(!home.join("ran-new-release").exists());
     assert!(!home.join(".agents/skills/servers/SKILL.md").exists());
     assert!(!update(&["update", "1", "extra"]).status.success());

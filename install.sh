@@ -137,4 +137,8 @@ case ":$PATH:" in
     *":$INSTALL_DIR:"*) ;;
     *) echo "Restart your shell or run: export PATH=\"$INSTALL_DIR:\$PATH\"" ;;
 esac
+if ! "$TARGET" agents --install-skill; then
+    echo "servers installed but skill installation failed. Retry with 'servers agents --install-skill'." >&2
+    exit 1
+fi
 echo "Run 'servers help' to get started."

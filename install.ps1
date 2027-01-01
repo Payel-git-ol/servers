@@ -1,7 +1,7 @@
 # Install the latest servers.exe for Windows and add it to the user PATH.
 #   irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1 | iex
 # Optional parameters when run from a file:
-#   .\install.ps1 -Version v0.9.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+#   .\install.ps1 -Version v0.10.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 #   .\install.ps1 -BinaryPath .\target\release\servers.exe
 
 param(
@@ -106,6 +106,10 @@ try {
     Write-Host "Installed servers to $Target"
     if (-not $BinaryPath) {
         Write-Host "SHA-256: $((Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash.ToLowerInvariant())"
+    }
+    & $Target agents --install-skill
+    if ($LASTEXITCODE -ne 0) {
+        throw "servers installed but skill installation failed. Retry with 'servers agents --install-skill'."
     }
     Write-Host "Open a new terminal (or run 'servers help' now): servers"
 } finally {

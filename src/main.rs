@@ -5,6 +5,7 @@ mod init;
 mod menu;
 mod quantum;
 mod session;
+mod skill;
 mod sshconfig;
 mod sync;
 mod tarx;
@@ -39,6 +40,15 @@ fn main() {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if args == ["agents", "--install-skill"] {
+        skill::install()?;
+        println!("{} installed the servers skill", ok("ok:"));
+        return Ok(());
+    }
+    // Keep project creation local and never change skills before verifying an update.
+    if !matches!(args.first().map(String::as_str), Some("init" | "update")) {
+        skill::ensure_installed();
+    }
     let config = util::ssh_config_path();
     let hosts = sshconfig::load(&config);
 
@@ -916,7 +926,7 @@ fn help() {
     println!("  servers add                          install a key with a password or SSH config/key path");
     println!("  servers add --hashed=quantum         protect a new SSH key with ML-KEM and AES-256-GCM");
     println!("  servers config <path>                use another SSH config file (--reset restores default)");
-    println!("  servers update [<version>]           download and install a newer release (default: latest)");
+    println!("  servers update [<version>]           install a release and its agent skill (default: latest)");
     println!("  servers <alias> update --hashed=quantum  protect an existing server with a new key");
     println!("  servers remove <alias>               drop it from ~/.ssh/config");
     println!("  servers rename <old> <new>           rename an alias");
@@ -924,7 +934,7 @@ fn help() {
     println!("  servers test                         check every server");
     println!("  servers <alias>                      connect and retry dropped SSH logins");
     println!("  servers <alias> \"<cmd>\"              run a command there");
-    println!("  servers init                         create deploy.csd.toml and AGENTS_SERVERS.md");
+    println!("  servers init                         create deploy.csd.toml, AGENTS_SERVERS.md and the project skill");
     println!("  servers deploy                       pick a server for *.csd.toml or *.csd.nix");
     println!("  servers <alias> deploy               run the project's deployment commands there");
     println!("  servers send <path> [in <dest>]      upload a file (pick a server)");
@@ -940,6 +950,7 @@ fn help() {
     println!("  servers <alias> push [path]          force upload the local copy");
     println!("  servers <alias> pull [path]          force download the server copy");
     println!("  servers agents                       list configured agents");
+    println!("  servers agents --install-skill       refresh the skill for local AI agents");
     println!("  servers ws                           list local workspaces");
     println!();
     println!("{}", info("examples"));

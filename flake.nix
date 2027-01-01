@@ -29,6 +29,7 @@
               fileset = fileset.unions [
                 ./Cargo.toml
                 ./Cargo.lock
+                ./install.sh
                 ./src
                 ./skills
                 ./tests

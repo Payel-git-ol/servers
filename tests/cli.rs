@@ -961,11 +961,62 @@ fn custom_ssh_config_path_is_persisted_and_passed_to_ssh_and_scp() {
 }
 
 #[test]
+fn installer_refreshes_skills_with_the_installed_binary() {
+    let dir = fixture();
+    let home = dir.path();
+    // Exercise the Linux installer with the locally built binary on any Unix.
+    let uname = home.join("bin/uname");
+    fs::write(
+        &uname,
+        "#!/bin/sh\ncase $1 in -s) echo Linux;; -m) echo x86_64;; esac\n",
+    )
+    .unwrap();
+    fs::set_permissions(uname, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::create_dir(home.join(".claude")).unwrap();
+    let install = || {
+        let out = isolated(Path::new("sh"), home)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/install.sh"))
+            .env("SHELL", "/bin/bash")
+            .env("INSTALL_DIR", home.join("installed bin"))
+            .env("BINARY_PATH", env!("CARGO_BIN_EXE_servers"))
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    home.join("bin").display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    let skill = include_str!("../skills/servers/SKILL.md");
+    let file = home.join(".claude/skills/servers/SKILL.md");
+    install();
+    assert_eq!(fs::read_to_string(&file).unwrap(), skill);
+    fs::write(&file, skill.replace("servers list", "old command")).unwrap();
+    install();
+    assert_eq!(fs::read_to_string(file).unwrap(), skill);
+}
+
+#[test]
 fn update_command_downloads_verifies_and_replaces_the_binary() {
     use sha2::{Digest, Sha256};
 
     let dir = fixture();
     let home = dir.path();
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        let out = run_cli(home, home, &["update"], "");
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("no prebuilt release"));
+        assert!(!home.join(".agents").exists());
+        return;
+    }
     let release = home.join("release");
     fs::create_dir(&release).unwrap();
     let curl = home.join("bin/curl");
@@ -999,11 +1050,7 @@ cp "$HOME/release/${url##*/}" "$out"
         fs::write(release.join("servers-linux-x86_64"), bytes).unwrap();
         let digest = Sha256::digest(bytes);
         let sum: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
-        let sum = if good_sum {
-            sum
-        } else {
-            "0".repeat(64)
-        };
+        let sum = if good_sum { sum } else { "0".repeat(64) };
         fs::write(
             release.join("SHA256SUMS"),
             format!(
@@ -1029,7 +1076,7 @@ cp "$HOME/release/${url##*/}" "$out"
             .unwrap()
     };
 
-    let first = b"#!/bin/sh\necho updated\n".as_slice();
+    let first = b"#!/bin/sh\nset -eu\ntest \"$*\" = 'agents --install-skill'\necho updated > \"$HOME/ran-new-release\"\n".as_slice();
     write_release(first, true);
     let out = update(&["update"]);
     assert!(
@@ -1038,6 +1085,7 @@ cp "$HOME/release/${url##*/}" "$out"
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(fs::read(&installed).unwrap(), first);
+    assert!(home.join("ran-new-release").is_file());
     let urls = fs::read_to_string(home.join("urls")).unwrap();
     assert!(urls.contains("/releases/latest/download/servers-linux-x86_64"));
     assert!(urls.contains("/releases/latest/download/SHA256SUMS"));
@@ -1049,8 +1097,12 @@ cp "$HOME/release/${url##*/}" "$out"
         fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
     };
     restore();
-    let second = b"#!/bin/sh\necho versioned\n".as_slice();
-    write_release(second, true);
+    let second = fs::read(&installed).unwrap();
+    write_release(&second, true);
+    let skill = include_str!("../skills/servers/SKILL.md");
+    let file = home.join(".claude/skills/servers/SKILL.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, skill.replace("servers list", "old command")).unwrap();
     fs::write(home.join("urls"), "").unwrap();
     let out = update(&["update", "0.9.0"]);
     assert!(
@@ -1059,16 +1111,24 @@ cp "$HOME/release/${url##*/}" "$out"
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(fs::read(&installed).unwrap(), second);
+    assert_eq!(fs::read_to_string(&file).unwrap(), skill);
+    assert_eq!(
+        fs::read_to_string(home.join(".agents/skills/servers/SKILL.md")).unwrap(),
+        skill
+    );
     let urls = fs::read_to_string(home.join("urls")).unwrap();
     assert!(urls.contains("/releases/download/v0.9.0/servers-linux-x86_64"));
     assert!(urls.contains("/releases/download/v0.9.0/SHA256SUMS"));
 
-    restore();
     let original = fs::read(&installed).unwrap();
-    write_release(b"bad", false);
+    fs::remove_file(home.join("ran-new-release")).unwrap();
+    fs::remove_file(home.join(".agents/skills/servers/SKILL.md")).unwrap();
+    write_release(first, false);
     let out = update(&["update"]);
     assert!(!out.status.success());
     assert_eq!(fs::read(&installed).unwrap(), original);
+    assert!(!home.join("ran-new-release").exists());
+    assert!(!home.join(".agents/skills/servers/SKILL.md").exists());
     assert!(!update(&["update", "1", "extra"]).status.success());
 }
 

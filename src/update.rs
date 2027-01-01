@@ -1,4 +1,4 @@
-//! `servers update [<version>]` — replace this executable with a release build.
+//! `servers update [<version>]` — install a release and its bundled agent skill.
 use crate::util;
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -149,25 +149,58 @@ pub fn run(args: &[String]) -> Result<(), String> {
         ));
     }
 
-    // Stage next to the executable so the final rename stays on one filesystem.
-    let staged = exe.with_file_name(format!(
-        ".servers-update-{}-{}",
-        std::process::id(),
-        if cfg!(windows) { "exe" } else { "bin" }
-    ));
-    fs::copy(&bin, &staged).map_err(|e| format!("{}: {e}", staged.display()))?;
-    let result = replace_executable(&staged, &exe);
-    if result.is_err() {
-        let _ = fs::remove_file(&staged);
-    }
-    result?;
+    install_verified(&exe, &bytes)?;
     println!("{} updated servers to {}", util::ok("ok:"), target);
+    Ok(())
+}
+
+fn install_verified(exe: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    // Stage the verified bytes on the same filesystem as the executable.
+    let mut staged = tempfile::NamedTempFile::new_in(exe.parent().unwrap())
+        .map_err(|e| format!("staging {}: {e}", exe.display()))?;
+    staged
+        .write_all(bytes)
+        .map_err(|e| format!("staging update: {e}"))?;
+    replace_executable(&staged.into_temp_path(), exe)?;
+
+    // This process still contains the previous release's skill. Run the new
+    // executable by absolute path, even if another servers is first on PATH.
+    let retry = "servers updated but skill installation failed. Retry with `servers agents --install-skill`";
+    let status = Command::new(exe)
+        .args(["agents", "--install-skill"])
+        .status()
+        .map_err(|e| format!("{retry}: {e}"))?;
+    if !status.success() {
+        return Err(format!("{retry} ({status})"));
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn new_release_installs_its_own_skill_and_reports_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("servers");
+        fs::write(&exe, "old executable").unwrap();
+        let release = br#"#!/bin/sh
+set -eu
+test "$*" = "agents --install-skill"
+echo "new skill" > "$0.skill"
+"#;
+        install_verified(&exe, release).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), release);
+        assert_eq!(
+            fs::read_to_string(exe.with_extension("skill")).unwrap(),
+            "new skill\n"
+        );
+        let error = install_verified(&exe, b"#!/bin/sh\nexit 1\n").unwrap_err();
+        assert!(error.contains("servers agents --install-skill"));
+    }
 
     #[test]
     fn checks_release_sums_and_versions() {

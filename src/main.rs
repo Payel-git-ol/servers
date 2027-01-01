@@ -926,7 +926,7 @@ fn help() {
     println!("  servers add                          install a key with a password or SSH config/key path");
     println!("  servers add --hashed=quantum         protect a new SSH key with ML-KEM and AES-256-GCM");
     println!("  servers config <path>                use another SSH config file (--reset restores default)");
-    println!("  servers update [<version>]           download and install a newer release (default: latest)");
+    println!("  servers update [<version>]           install a release and its agent skill (default: latest)");
     println!("  servers <alias> update --hashed=quantum  protect an existing server with a new key");
     println!("  servers remove <alias>               drop it from ~/.ssh/config");
     println!("  servers rename <old> <new>           rename an alias");

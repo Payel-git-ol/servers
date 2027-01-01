@@ -107,6 +107,10 @@ try {
     if (-not $BinaryPath) {
         Write-Host "SHA-256: $((Get-FileHash -LiteralPath $Target -Algorithm SHA256).Hash.ToLowerInvariant())"
     }
+    & $Target agents --install-skill
+    if ($LASTEXITCODE -ne 0) {
+        throw "servers installed but skill installation failed. Retry with 'servers agents --install-skill'."
+    }
     Write-Host "Open a new terminal (or run 'servers help' now): servers"
 } finally {
     Remove-Item -LiteralPath $Temp -Recurse -Force -ErrorAction SilentlyContinue

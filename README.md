@@ -51,7 +51,7 @@ irm https://github.com/Payel-git-ol/servers/releases/latest/download/install.ps1
 Or download `install.ps1` and run it with options:
 
 ```powershell
-.\install.ps1 -Version v0.8.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
+.\install.ps1 -Version v0.9.0 -InstallDir "$env:LOCALAPPDATA\Programs\servers"
 ```
 
 If your PowerShell profile defines its own `servers` wrapper, remove it so the
@@ -74,8 +74,21 @@ it as `~/.local/bin/servers`, and adds that directory to your shell profile
 
 ```sh
 curl -fsSL https://github.com/Payel-git-ol/servers/releases/latest/download/install.sh \
-  | INSTALL_DIR="$HOME/bin" VERSION=v0.8.0 sh
+  | INSTALL_DIR="$HOME/bin" VERSION=v0.9.0 sh
 ```
+
+### Update
+
+Once installed, `servers` can replace itself with a verified release build:
+
+```sh
+servers update             # install the latest release
+servers update 0.9.0       # or a specific version (v0.9.0 also works)
+```
+
+The command downloads the binary and `SHA256SUMS` from GitHub, checks the
+checksum, and replaces the current executable. It needs `curl` or `wget` on
+`PATH`.
 
 ### Manual download
 
@@ -711,6 +724,7 @@ servers add                              install a key using a password or SSH f
 servers add --hashed=quantum             install a new key protected with ML-KEM and AES
 servers <alias> update --hashed=quantum  protect an existing login with a new key
 servers config <path>                    use another SSH config file (--reset restores default)
+servers update [<version>]               download and install a newer release (default: latest)
 servers remove <alias>                   drop it from the configured SSH config
 servers rename <old> <new>               rename an alias
 servers edit                             open the SSH config in your editor

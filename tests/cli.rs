@@ -854,6 +854,120 @@ fn custom_ssh_config_path_is_persisted_and_passed_to_ssh_and_scp() {
 }
 
 #[test]
+fn update_command_downloads_verifies_and_replaces_the_binary() {
+    use sha2::{Digest, Sha256};
+
+    let dir = fixture();
+    let home = dir.path();
+    let release = home.join("release");
+    fs::create_dir(&release).unwrap();
+    let curl = home.join("bin/curl");
+    fs::write(
+        &curl,
+        r#"#!/bin/sh
+set -eu
+out=""
+url=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out="$2"; shift 2 ;;
+        --retry) shift 2 ;;
+        -*) shift ;;
+        *) url="$1"; shift ;;
+    esac
+done
+printf '%s\n' "$url" >> "$HOME/urls"
+cp "$HOME/release/${url##*/}" "$out"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&curl, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let installed = home.join("installed/servers");
+    fs::create_dir(installed.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_servers"), &installed).unwrap();
+    fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let write_release = |bytes: &[u8], good_sum: bool| {
+        fs::write(release.join("servers-linux-x86_64"), bytes).unwrap();
+        let digest = Sha256::digest(bytes);
+        let sum: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+        let sum = if good_sum {
+            sum
+        } else {
+            "0".repeat(64)
+        };
+        fs::write(
+            release.join("SHA256SUMS"),
+            format!(
+                "{}  install.sh\n{}  servers-linux-x86_64\n",
+                "1".repeat(64),
+                sum
+            ),
+        )
+        .unwrap();
+    };
+    let update = |args: &[&str]| {
+        Command::new(&installed)
+            .args(args)
+            .env("HOME", home)
+            .env_remove("USERPROFILE")
+            .env(
+                "PATH",
+                std::env::join_paths(
+                    std::iter::once(home.join("bin"))
+                        .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+                )
+                .unwrap(),
+            )
+            .output()
+            .unwrap()
+    };
+
+    let first = b"#!/bin/sh\necho updated\n".as_slice();
+    write_release(first, true);
+    let out = update(&["update"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read(&installed).unwrap(), first);
+    let urls = fs::read_to_string(home.join("urls")).unwrap();
+    assert!(urls.contains("/releases/latest/download/servers-linux-x86_64"));
+    assert!(urls.contains("/releases/latest/download/SHA256SUMS"));
+
+    // Restore the real CLI so the next update can run; the installed file was
+    // replaced by the fixture above.
+    let restore = || {
+        fs::copy(env!("CARGO_BIN_EXE_servers"), &installed).unwrap();
+        fs::set_permissions(&installed, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    restore();
+    let second = b"#!/bin/sh\necho versioned\n".as_slice();
+    write_release(second, true);
+    fs::write(home.join("urls"), "").unwrap();
+    let out = update(&["update", "0.9.0"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read(&installed).unwrap(), second);
+    let urls = fs::read_to_string(home.join("urls")).unwrap();
+    assert!(urls.contains("/releases/download/v0.9.0/servers-linux-x86_64"));
+    assert!(urls.contains("/releases/download/v0.9.0/SHA256SUMS"));
+
+    restore();
+    let original = fs::read(&installed).unwrap();
+    write_release(b"bad", false);
+    let out = update(&["update"]);
+    assert!(!out.status.success());
+    assert_eq!(fs::read(&installed).unwrap(), original);
+    assert!(!update(&["update", "1", "extra"]).status.success());
+}
+
+#[test]
 fn update_accepts_an_alternate_login_file_only_for_the_same_destination() {
     let dir = fixture();
     let home = dir.path();

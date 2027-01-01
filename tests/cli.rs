@@ -79,12 +79,27 @@ fn run_from(home: &Path, cwd: &Path, args: &[&str], input: &str, success: bool) 
     String::from_utf8(out.stdout).unwrap()
 }
 
+fn isolated(binary: &Path, home: &Path) -> Command {
+    let mut cmd = Command::new(binary);
+    cmd.env("HOME", home).env_remove("USERPROFILE");
+    for var in [
+        "XDG_CONFIG_HOME",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "OPENCODE_CONFIG_DIR",
+        "OPENCLAW_STATE_DIR",
+        "HERMES_HOME",
+        "SERVERS_SKILL_DIRS",
+    ] {
+        cmd.env_remove(var);
+    }
+    cmd
+}
+
 fn run_cli(home: &Path, cwd: &Path, args: &[&str], input: &str) -> std::process::Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_servers"))
+    let mut child = isolated(Path::new(env!("CARGO_BIN_EXE_servers")), home)
         .args(args)
         .current_dir(cwd)
-        .env("HOME", home)
-        .env_remove("USERPROFILE")
         .env(
             "PATH",
             std::env::join_paths(
@@ -433,6 +448,93 @@ fn init_creates_project_files_and_does_not_overwrite_them() {
     );
     run(home, &["init", "extra"], "", false);
     assert!(!home.join("calls").exists());
+}
+
+#[test]
+fn installs_and_refreshes_the_skill_for_multiple_local_agents() {
+    let dir = fixture();
+    let home = dir.path();
+    fs::create_dir(home.join(".claude")).unwrap();
+    fs::create_dir(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".config/opencode")).unwrap();
+    let install = || {
+        let out = isolated(Path::new(env!("CARGO_BIN_EXE_servers")), home)
+            .args(["agents", "--install-skill"])
+            .env("PATH", home.join("bin"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    install();
+    let shared = home.join(".agents/skills/servers/SKILL.md");
+    let skill = fs::read_to_string(&shared).unwrap();
+    assert_eq!(skill, include_str!("../skills/servers/SKILL.md"));
+    for root in [".agents", ".claude", ".codex", ".config/opencode"] {
+        let path = home.join(root).join("skills/servers/SKILL.md");
+        assert_eq!(fs::read_to_string(&path).unwrap(), skill);
+        fs::write(path, skill.replace("servers list", "old command")).unwrap();
+    }
+    assert!(!home.join(".cursor").exists());
+    fs::write(home.join("bin/cursor"), "#!/bin/sh\n: > \"$HOME/calls\"\n").unwrap();
+    fs::set_permissions(home.join("bin/cursor"), fs::Permissions::from_mode(0o700)).unwrap();
+    install();
+    for root in [
+        ".agents",
+        ".claude",
+        ".codex",
+        ".config/opencode",
+        ".cursor",
+    ] {
+        let path = home.join(root).join("skills/servers/SKILL.md");
+        assert_eq!(fs::read_to_string(path).unwrap(), skill);
+    }
+    assert!(!home.join("calls").exists());
+}
+
+#[test]
+fn first_use_installs_the_skill_in_custom_agent_directories() {
+    let dir = fixture();
+    let home = dir.path();
+    let out = isolated(Path::new(env!("CARGO_BIN_EXE_servers")), home)
+        .arg("--help")
+        .env("CLAUDE_CONFIG_DIR", home.join("my claude"))
+        .env("CODEX_HOME", home.join("my codex"))
+        .env("OPENCODE_CONFIG_DIR", home.join("my opencode"))
+        .env("SERVERS_SKILL_DIRS", home.join("custom/skills"))
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    for root in [".agents", "my claude", "my codex", "my opencode", "custom"] {
+        assert_eq!(
+            fs::read_to_string(home.join(root).join("skills/servers/SKILL.md")).unwrap(),
+            include_str!("../skills/servers/SKILL.md")
+        );
+    }
+    assert!(!home.join(".claude").exists());
+    assert!(!home.join(".codex").exists());
+}
+
+#[test]
+fn skill_conflicts_are_reported_without_clobbering_or_skipping_other_agents() {
+    let dir = fixture();
+    let home = dir.path();
+    let existing = home.join(".agents/skills/servers/SKILL.md");
+    fs::create_dir_all(existing.parent().unwrap()).unwrap();
+    fs::write(&existing, "my skill").unwrap();
+    fs::create_dir_all(home.join(".claude/skills")).unwrap();
+    std::os::unix::fs::symlink(home, home.join(".claude/skills/servers")).unwrap();
+    fs::create_dir(home.join(".codex")).unwrap();
+    let out = run_cli(home, home, &["agents", "--install-skill"], "");
+    assert!(!out.status.success());
+    let errors = String::from_utf8(out.stderr).unwrap();
+    assert!(errors.contains(".agents/skills/servers") && errors.contains(".claude/skills/servers"));
+    assert_eq!(fs::read_to_string(existing).unwrap(), "my skill");
+    assert!(!home.join("SKILL.md").exists());
+    assert!(home.join(".codex/skills/servers/SKILL.md").is_file());
 }
 
 #[test]
@@ -913,10 +1015,8 @@ cp "$HOME/release/${url##*/}" "$out"
         .unwrap();
     };
     let update = |args: &[&str]| {
-        Command::new(&installed)
+        isolated(&installed, home)
             .args(args)
-            .env("HOME", home)
-            .env_remove("USERPROFILE")
             .env(
                 "PATH",
                 std::env::join_paths(

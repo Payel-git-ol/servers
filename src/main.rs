@@ -40,6 +40,15 @@ fn main() {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if args == ["agents", "--install-skill"] {
+        skill::install()?;
+        println!("{} installed the servers skill", ok("ok:"));
+        return Ok(());
+    }
+    // Keep project creation local and never change skills before verifying an update.
+    if !matches!(args.first().map(String::as_str), Some("init" | "update")) {
+        skill::ensure_installed();
+    }
     let config = util::ssh_config_path();
     let hosts = sshconfig::load(&config);
 
@@ -941,6 +950,7 @@ fn help() {
     println!("  servers <alias> push [path]          force upload the local copy");
     println!("  servers <alias> pull [path]          force download the server copy");
     println!("  servers agents                       list configured agents");
+    println!("  servers agents --install-skill       refresh the skill for local AI agents");
     println!("  servers ws                           list local workspaces");
     println!();
     println!("{}", info("examples"));
